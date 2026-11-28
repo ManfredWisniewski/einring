@@ -188,16 +188,18 @@ export interface EinpillRevisionRow {
   effectiveDate: string;
   pillsPerPackage: number;
   usageMilli: number;
+  intervalDays: number;
   createdAt: string;
   updatedAt: string;
 }
 
-/** One full package added to an EinPill medication. */
+/** One package added to an EinPill medication; null remainingPills means a full package. */
 export interface EinpillPackageRow {
   id: string;
   sub: string;
   medicationId: string;
   addedDate: string;
+  remainingPills: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -373,7 +375,11 @@ export interface Store {
   createEinpillPackage(pkg: Omit<EinpillPackageRow, "createdAt" | "updatedAt">): EinpillPackageRow;
   getEinpillPackage(sub: string, id: string): EinpillPackageRow | undefined;
   listEinpillPackages(sub: string, medicationId: string): EinpillPackageRow[];
-  updateEinpillPackage(sub: string, id: string, addedDate: string): EinpillPackageRow | undefined;
+  updateEinpillPackage(
+    sub: string,
+    id: string,
+    patch: { addedDate?: string; remainingPills?: number | null },
+  ): EinpillPackageRow | undefined;
   deleteEinpillPackage(sub: string, id: string): boolean;
   close(): void;
 }
@@ -560,6 +566,7 @@ CREATE TABLE IF NOT EXISTS einpill_medication_revisions (
   effective_date TEXT NOT NULL,
   pills_per_package INTEGER NOT NULL,
   usage_milli INTEGER NOT NULL,
+  interval_days INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(sub, medication_id, effective_date)
@@ -571,6 +578,7 @@ CREATE TABLE IF NOT EXISTS einpill_package_additions (
   sub TEXT NOT NULL,
   medication_id TEXT NOT NULL,
   added_date TEXT NOT NULL,
+  remaining_pills INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -613,6 +621,24 @@ function migrate(db: DatabaseSync) {
   );
   if (!notificationCols.has("i18n")) {
     db.exec("ALTER TABLE notifications ADD COLUMN i18n TEXT");
+  }
+  const einpillRevisionCols = new Set(
+    (db.prepare("PRAGMA table_info(einpill_medication_revisions)").all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!einpillRevisionCols.has("interval_days")) {
+    db.exec(
+      "ALTER TABLE einpill_medication_revisions ADD COLUMN interval_days INTEGER NOT NULL DEFAULT 1",
+    );
+  }
+  const einpillPackageCols = new Set(
+    (db.prepare("PRAGMA table_info(einpill_package_additions)").all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!einpillPackageCols.has("remaining_pills")) {
+    db.exec("ALTER TABLE einpill_package_additions ADD COLUMN remaining_pills INTEGER");
   }
 }
 
@@ -865,10 +891,10 @@ export function openStore(path: string): Store {
   const EINPILL_MED_COLS =
     "id, sub, name, archived, created_at AS createdAt, updated_at AS updatedAt";
   const EINPILL_REV_COLS = `id, sub, medication_id AS medicationId, effective_date AS effectiveDate,
-    pills_per_package AS pillsPerPackage, usage_milli AS usageMilli,
+    pills_per_package AS pillsPerPackage, usage_milli AS usageMilli, interval_days AS intervalDays,
     created_at AS createdAt, updated_at AS updatedAt`;
   const EINPILL_PKG_COLS = `id, sub, medication_id AS medicationId, added_date AS addedDate,
-    created_at AS createdAt, updated_at AS updatedAt`;
+    remaining_pills AS remainingPills, created_at AS createdAt, updated_at AS updatedAt`;
   const putEinpillMed = db.prepare(
     "INSERT INTO einpill_medications (id, sub, name, archived) VALUES (?, ?, ?, ?)",
   );
@@ -884,11 +910,12 @@ export function openStore(path: string): Store {
   const delEinpillMed = db.prepare("DELETE FROM einpill_medications WHERE sub = ? AND id = ?");
   const putEinpillRev = db.prepare(
     `INSERT INTO einpill_medication_revisions
-       (id, sub, medication_id, effective_date, pills_per_package, usage_milli)
-     VALUES (?, ?, ?, ?, ?, ?)
+       (id, sub, medication_id, effective_date, pills_per_package, usage_milli, interval_days)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(sub, medication_id, effective_date) DO UPDATE SET
        pills_per_package = excluded.pills_per_package,
        usage_milli = excluded.usage_milli,
+       interval_days = excluded.interval_days,
        updated_at = datetime('now')`,
   );
   const getEinpillRev = db.prepare(
@@ -901,16 +928,13 @@ export function openStore(path: string): Store {
     "DELETE FROM einpill_medication_revisions WHERE sub = ? AND medication_id = ?",
   );
   const putEinpillPkg = db.prepare(
-    "INSERT INTO einpill_package_additions (id, sub, medication_id, added_date) VALUES (?, ?, ?, ?)",
+    "INSERT INTO einpill_package_additions (id, sub, medication_id, added_date, remaining_pills) VALUES (?, ?, ?, ?, ?)",
   );
   const getEinpillPkg = db.prepare(
     `SELECT ${EINPILL_PKG_COLS} FROM einpill_package_additions WHERE sub = ? AND id = ?`,
   );
   const listEinpillPkgs = db.prepare(
     `SELECT ${EINPILL_PKG_COLS} FROM einpill_package_additions WHERE sub = ? AND medication_id = ? ORDER BY added_date, created_at, id`,
-  );
-  const updEinpillPkg = db.prepare(
-    "UPDATE einpill_package_additions SET added_date = ?, updated_at = datetime('now') WHERE sub = ? AND id = ?",
   );
   const delEinpillPkg = db.prepare(
     "DELETE FROM einpill_package_additions WHERE sub = ? AND id = ?",
@@ -1221,6 +1245,7 @@ export function openStore(path: string): Store {
           revision.effectiveDate,
           revision.pillsPerPackage,
           revision.usageMilli,
+          revision.intervalDays,
         );
         db.exec("COMMIT");
       } catch (err) {
@@ -1274,6 +1299,7 @@ export function openStore(path: string): Store {
         revision.effectiveDate,
         revision.pillsPerPackage,
         revision.usageMilli,
+        revision.intervalDays,
       );
       return getEinpillRev.get(
         revision.sub,
@@ -1284,15 +1310,28 @@ export function openStore(path: string): Store {
     listEinpillRevisions: (sub, medicationId) =>
       listEinpillRevs.all(sub, medicationId) as unknown as EinpillRevisionRow[],
     createEinpillPackage: (pkg) => {
-      putEinpillPkg.run(pkg.id, pkg.sub, pkg.medicationId, pkg.addedDate);
+      putEinpillPkg.run(pkg.id, pkg.sub, pkg.medicationId, pkg.addedDate, pkg.remainingPills);
       return getEinpillPkg.get(pkg.sub, pkg.id) as unknown as EinpillPackageRow;
     },
     getEinpillPackage: (sub, id) =>
       getEinpillPkg.get(sub, id) as unknown as EinpillPackageRow | undefined,
     listEinpillPackages: (sub, medicationId) =>
       listEinpillPkgs.all(sub, medicationId) as unknown as EinpillPackageRow[],
-    updateEinpillPackage: (sub, id, addedDate) => {
-      const res = updEinpillPkg.run(addedDate, sub, id);
+    updateEinpillPackage: (sub, id, patch) => {
+      const sets: string[] = ["updated_at = datetime('now')"];
+      const args: (string | number | null)[] = [];
+      if (patch.addedDate !== undefined) {
+        sets.push("added_date = ?");
+        args.push(patch.addedDate);
+      }
+      if (patch.remainingPills !== undefined) {
+        sets.push("remaining_pills = ?");
+        args.push(patch.remainingPills);
+      }
+      args.push(sub, id);
+      const res = db
+        .prepare(`UPDATE einpill_package_additions SET ${sets.join(", ")} WHERE sub = ? AND id = ?`)
+        .run(...args);
       if (res.changes === 0) return undefined;
       return getEinpillPkg.get(sub, id) as unknown as EinpillPackageRow;
     },

@@ -3,12 +3,14 @@ export interface EinpillRevisionInput {
   effectiveDate: string;
   pillsPerPackage: number;
   usageMilli: number;
+  intervalDays: number;
   createdAt?: string;
 }
 
 export interface EinpillPackageInput {
   id: string;
   addedDate: string;
+  remainingPills?: number | null;
   createdAt?: string;
 }
 
@@ -63,6 +65,90 @@ function normalizeRevisions(revisions: EinpillRevisionInput[]): NormalizedRevisi
 }
 
 /**
+ * Exact positive rational milli-pill arithmetic. Interval division often yields
+ * repeating decimal rates (for example one pill every three days); rounding
+ * those rates to milli-pills would move the projected run-out date.
+ */
+interface Rational {
+  num: bigint;
+  den: bigint;
+}
+
+function bigintGcd(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const next = x % y;
+    x = y;
+    y = next;
+  }
+  return x === 0n ? 1n : x;
+}
+
+function rational(num: bigint, den: bigint): Rational {
+  if (den === 0n) throw new Error("einpill projection rational denominator is zero");
+  if (num === 0n) return { num: 0n, den: 1n };
+  const divisor = bigintGcd(num, den);
+  return { num: num / divisor, den: den / divisor };
+}
+
+function rationalInteger(value: number): Rational {
+  if (!Number.isSafeInteger(value)) throw new Error("einpill projection requires integer input");
+  return { num: BigInt(value), den: 1n };
+}
+
+function addRational(a: Rational, b: Rational): Rational {
+  return rational(a.num * b.den + b.num * a.den, a.den * b.den);
+}
+
+function subtractRational(a: Rational, b: Rational): Rational {
+  return rational(a.num * b.den - b.num * a.den, a.den * b.den);
+}
+
+function multiplyRationalByInteger(a: Rational, value: number): Rational {
+  if (!Number.isSafeInteger(value)) throw new Error("einpill projection requires integer days");
+  return rational(a.num * BigInt(value), a.den);
+}
+
+function compareRational(a: Rational, b: Rational): number {
+  const left = a.num * b.den;
+  const right = b.num * a.den;
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+function ceilDivPositive(num: bigint, den: bigint): bigint {
+  return (num + den - 1n) / den;
+}
+
+/** Smallest whole number of days needed for `rate` to consume `remaining`. */
+function ceilDaysNeeded(remaining: Rational, rate: Rational): bigint {
+  if (rate.num <= 0n) throw new Error("einpill projection usage rate must be positive");
+  return ceilDivPositive(remaining.num * rate.den, remaining.den * rate.num);
+}
+
+function rationalToNumber(value: Rational): number {
+  return Number(value.num) / Number(value.den);
+}
+
+/** Round a positive milli-pill rational to the nearest whole milli-pill for API display. */
+function rationalMilliToPills(value: Rational): number {
+  const roundedMilli = (2n * value.num + value.den) / (2n * value.den);
+  return Number(roundedMilli) / 1000;
+}
+
+function usageRateMilliPerDay(revision: EinpillRevisionInput): Rational {
+  if (!Number.isSafeInteger(revision.usageMilli) || revision.usageMilli <= 0) {
+    throw new Error("einpill projection usage must be a positive integer milli-value");
+  }
+  if (!Number.isSafeInteger(revision.intervalDays) || revision.intervalDays <= 0) {
+    throw new Error("einpill projection interval must be a positive integer day count");
+  }
+  return rational(BigInt(revision.usageMilli), BigInt(revision.intervalDays));
+}
+
+/**
  * Latest revision effective on `day`; the earliest revision applies backward so
  * users can backdate packages before entering the medication into einring.
  */
@@ -97,15 +183,14 @@ export function revisionForDate(
   return requiredAt(normalized, revisionIndexAt(normalized, dayNumber(date)));
 }
 
-/** Milli-pills consumed on the complete calendar days in `[startDay, endDay)`. */
-export function consumptionMilli(
+function consumptionMilliRational(
   startDay: number,
   endDay: number,
   revisionInput: EinpillRevisionInput[],
-): number {
-  if (endDay <= startDay) return 0;
+): Rational {
+  if (endDay <= startDay) return { num: 0n, den: 1n };
   const revisions = normalizeRevisions(revisionInput);
-  let total = 0;
+  let total: Rational = { num: 0n, den: 1n };
   let cursor = startDay;
   while (cursor < endDay) {
     const index = revisionIndexAt(revisions, cursor);
@@ -118,10 +203,22 @@ export function consumptionMilli(
       cursor += 1;
       continue;
     }
-    total += (segmentEnd - cursor) * revision.usageMilli;
+    total = addRational(
+      total,
+      multiplyRationalByInteger(usageRateMilliPerDay(revision), segmentEnd - cursor),
+    );
     cursor = segmentEnd;
   }
   return total;
+}
+
+/** Milli-pills consumed on the complete calendar days in `[startDay, endDay)`. */
+export function consumptionMilli(
+  startDay: number,
+  endDay: number,
+  revisionInput: EinpillRevisionInput[],
+): number {
+  return rationalToNumber(consumptionMilliRational(startDay, endDay, revisionInput));
 }
 
 /** First UTC calendar day on which `quantityMilli` is fully consumed, walking revision segments. */
@@ -132,16 +229,17 @@ export function exhaustionAfter(
 ): number {
   const revisions = normalizeRevisions(revisionInput);
   let cursor = startDay;
-  let remaining = quantityMilli;
-  while (remaining > 0) {
+  let remaining = rationalInteger(quantityMilli);
+  while (compareRational(remaining, { num: 0n, den: 1n }) > 0) {
     const index = revisionIndexAt(revisions, cursor);
     const revision = requiredAt(revisions, index);
-    const daysNeeded = Math.ceil(remaining / revision.usageMilli);
-    if (index + 1 >= revisions.length) return cursor + daysNeeded;
+    const rate = usageRateMilliPerDay(revision);
+    const daysNeeded = ceilDaysNeeded(remaining, rate);
+    if (index + 1 >= revisions.length) return cursor + Number(daysNeeded);
     const nextBoundary = requiredAt(revisions, index + 1).effectiveDay;
     const daysInSegment = nextBoundary - cursor;
-    if (daysNeeded <= daysInSegment) return cursor + daysNeeded;
-    remaining -= daysInSegment * revision.usageMilli;
+    if (daysNeeded <= BigInt(daysInSegment)) return cursor + Number(daysNeeded);
+    remaining = subtractRational(remaining, multiplyRationalByInteger(rate, daysInSegment));
     cursor = nextBoundary;
   }
   return cursor;
@@ -185,7 +283,7 @@ export function projectInventory(
   for (const pkg of packages) {
     const addedDay = dayNumber(pkg.addedDate);
     const revision = requiredAt(revisions, revisionIndexAt(revisions, addedDay));
-    const quantityMilli = revision.pillsPerPackage * 1000;
+    const quantityMilli = (pkg.remainingPills ?? revision.pillsPerPackage) * 1000;
     const startDay = previousEnd === null ? addedDay : Math.max(addedDay, previousEnd);
     const endDay = exhaustionAfter(startDay, quantityMilli, revisions);
     states.push({ pkg, quantityMilli, startDay, endDay });
@@ -208,16 +306,19 @@ export function projectInventory(
   }
 
   const current = requiredAt(states, currentIndex);
-  const currentRemainingMilli =
-    current.quantityMilli - consumptionMilli(current.startDay, todayDay, revisions);
+  const currentRemainingMilli = subtractRational(
+    rationalInteger(current.quantityMilli),
+    consumptionMilliRational(current.startDay, todayDay, revisions),
+  );
   const spareMilli = states.slice(currentIndex + 1).reduce((sum, s) => sum + s.quantityMilli, 0);
+  const totalRemainingMilli = addRational(currentRemainingMilli, rationalInteger(spareMilli));
   return {
     state: "active",
     currentPackageId: current.pkg.id,
     currentStartedDate: dayDate(current.startDay),
-    currentRemainingPills: currentRemainingMilli / 1000,
+    currentRemainingPills: rationalMilliToPills(currentRemainingMilli),
     sparePackages: states.length - currentIndex - 1,
-    totalRemainingPills: (currentRemainingMilli + spareMilli) / 1000,
+    totalRemainingPills: rationalMilliToPills(totalRemainingMilli),
     remainingDays: Math.max(0, finalRunoutDay - todayDay),
     runoutDate: dayDate(finalRunoutDay),
   };

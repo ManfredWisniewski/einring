@@ -21,6 +21,7 @@ const dosageFields = {
     .gt(0)
     .max(100)
     .refine((v) => Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-7),
+  intervalDays: z.number().int().min(1).max(10_000).default(1),
 };
 
 const createSchema = z.object({
@@ -41,13 +42,36 @@ const revisionSchema = z.object({
   ...dosageFields,
 });
 
-const packageSchema = z.object({ addedDate: dateSchema });
+const remainingPillsSchema = z.number().int().min(1).max(10_000).nullable().optional();
+const packageCreateSchema = z.object({
+  addedDate: dateSchema,
+  remainingPills: remainingPillsSchema,
+});
+const packagePatchSchema = z
+  .object({
+    addedDate: dateSchema.optional(),
+    remainingPills: remainingPillsSchema,
+  })
+  .refine((v) => v.addedDate !== undefined || v.remainingPills !== undefined);
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const usageMilli = (dailyUsage: number) => Math.round(dailyUsage * 1000);
 
 function validationError(reply: { code: (n: number) => { send: (body: unknown) => unknown } }) {
   return reply.code(400).send({ error: "invalid request" });
+}
+
+function remainingWithinPackageFormat(
+  store: Store,
+  sub: string,
+  medicationId: string,
+  addedDate: string,
+  remainingPills: number | null | undefined,
+) {
+  if (remainingPills === null || remainingPills === undefined) return true;
+  const revisions = store.listEinpillRevisions(sub, medicationId);
+  if (revisions.length === 0) return false;
+  return remainingPills <= revisionForDate(revisions, addedDate).pillsPerPackage;
 }
 
 function apiMedication(store: Store, med: EinpillMedicationRow, today: string) {
@@ -60,13 +84,19 @@ function apiMedication(store: Store, med: EinpillMedicationRow, today: string) {
     name: med.name,
     pillsPerPackage: current.pillsPerPackage,
     dailyUsage: current.usageMilli / 1000,
+    intervalDays: current.intervalDays,
     archived: med.archived === 1,
     revisions: revisions.map((r) => ({
       effectiveDate: r.effectiveDate,
       pillsPerPackage: r.pillsPerPackage,
       dailyUsage: r.usageMilli / 1000,
+      intervalDays: r.intervalDays,
     })),
-    packages: packages.map((p) => ({ id: p.id, addedDate: p.addedDate })),
+    packages: packages.map((p) => ({
+      id: p.id,
+      addedDate: p.addedDate,
+      remainingPills: p.remainingPills,
+    })),
     projection,
   };
 }
@@ -94,7 +124,7 @@ function loadOwnMedication(ctx: AppContext, sub: string, id: string) {
 
 export const einpillModule: BffModule = {
   id: "einpill",
-  version: "0.1.0",
+  version: "0.3.0",
 
   notifications(ctx) {
     return {
@@ -151,6 +181,7 @@ export const einpillModule: BffModule = {
           effectiveDate: parsed.data.effectiveDate ?? today,
           pillsPerPackage: parsed.data.pillsPerPackage,
           usageMilli: usageMilli(parsed.data.dailyUsage),
+          intervalDays: parsed.data.intervalDays,
         },
       );
       return reply.code(201).send({ medication: apiMedication(store, med, today) });
@@ -181,6 +212,7 @@ export const einpillModule: BffModule = {
         effectiveDate: parsed.data.effectiveDate,
         pillsPerPackage: parsed.data.pillsPerPackage,
         usageMilli: usageMilli(parsed.data.dailyUsage),
+        intervalDays: parsed.data.intervalDays,
       });
       return { medication: apiMedication(store, med, todayUtc()) };
     });
@@ -194,31 +226,57 @@ export const einpillModule: BffModule = {
     });
 
     api.post("/medications/:id/packages", async (req, reply) => {
-      const parsed = packageSchema.safeParse(req.body ?? {});
+      const parsed = packageCreateSchema.safeParse(req.body ?? {});
       if (!parsed.success) return validationError(reply);
       const today = todayUtc();
       if (parsed.data.addedDate > today) return validationError(reply);
       const id = (req.params as { id: string }).id;
       const med = loadOwnMedication(ctx, req.user.sub, id);
       if (!med) return reply.code(404).send({ error: "unknown medication" });
+      if (
+        !remainingWithinPackageFormat(
+          store,
+          req.user.sub,
+          id,
+          parsed.data.addedDate,
+          parsed.data.remainingPills,
+        )
+      ) {
+        return validationError(reply);
+      }
       store.createEinpillPackage({
         id: randomUUID(),
         sub: req.user.sub,
         medicationId: id,
         addedDate: parsed.data.addedDate,
+        remainingPills: parsed.data.remainingPills ?? null,
       });
       return reply.code(201).send({ medication: apiMedication(store, med, today) });
     });
 
     api.patch("/packages/:id", async (req, reply) => {
-      const parsed = packageSchema.safeParse(req.body ?? {});
+      const parsed = packagePatchSchema.safeParse(req.body ?? {});
       if (!parsed.success) return validationError(reply);
       const today = todayUtc();
-      if (parsed.data.addedDate > today) return validationError(reply);
       const id = (req.params as { id: string }).id;
       const pkg = store.getEinpillPackage(req.user.sub, id);
       if (!pkg) return reply.code(404).send({ error: "unknown package" });
-      const updated = store.updateEinpillPackage(req.user.sub, id, parsed.data.addedDate);
+      const addedDate = parsed.data.addedDate ?? pkg.addedDate;
+      if (addedDate > today) return validationError(reply);
+      const remainingPills =
+        parsed.data.remainingPills !== undefined ? parsed.data.remainingPills : pkg.remainingPills;
+      if (
+        !remainingWithinPackageFormat(
+          store,
+          req.user.sub,
+          pkg.medicationId,
+          addedDate,
+          remainingPills,
+        )
+      ) {
+        return validationError(reply);
+      }
+      const updated = store.updateEinpillPackage(req.user.sub, id, parsed.data);
       const med = updated ? loadOwnMedication(ctx, req.user.sub, updated.medicationId) : undefined;
       if (!updated || !med) return reply.code(404).send({ error: "unknown package" });
       return { medication: apiMedication(store, med, today) };

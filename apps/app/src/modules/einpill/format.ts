@@ -26,3 +26,7 @@ export function validDailyUsage(value: number): boolean {
 export function validPillsPerPackage(value: number): boolean {
   return Number.isInteger(value) && value >= 1 && value <= 10_000;
 }
+
+export function validIntervalDays(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= 10_000;
+}

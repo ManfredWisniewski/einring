@@ -10,14 +10,39 @@ import { todayInputValue } from "./format";
 
 const statusOf = (e: unknown) => (e instanceof ApiError ? e.status : "?");
 
+function remainingInput(value: string) {
+  const trimmed = value.trim();
+  if (trimmed === "") return { value: null, valid: true };
+  const parsed = Number(trimmed);
+  return {
+    value: parsed,
+    valid: Number.isInteger(parsed) && parsed > 0,
+  };
+}
+
 function PackageRow({ pkg }: { pkg: EinpillPackage }) {
   const { t } = useTranslation();
   const patch = useEinpillPatchPackage();
   const del = useEinpillDeletePackage();
   const [date, setDate] = useState(pkg.addedDate);
+  const initialRemaining = pkg.remainingPills?.toString() ?? "";
+  const [remaining, setRemaining] = useState(initialRemaining);
+  const [remainingAutoDated, setRemainingAutoDated] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const today = todayInputValue();
   const error = patch.error ?? del.error;
+  const remainingState = remainingInput(remaining);
+  const unchanged = date === pkg.addedDate && remainingState.value === (pkg.remainingPills ?? null);
+  const invalid = !date || date > today || !remainingState.valid || unchanged;
+
+  const changeRemaining = (value: string) => {
+    setRemaining(value);
+    if (!remainingAutoDated && value !== initialRemaining) {
+      setDate(today);
+      setRemainingAutoDated(true);
+    }
+  };
+
   return (
     <tr>
       <td>
@@ -30,13 +55,33 @@ function PackageRow({ pkg }: { pkg: EinpillPackage }) {
         />
       </td>
       <td>
+        <Input
+          type="number"
+          min={1}
+          step={1}
+          value={remaining}
+          placeholder={t("modules.einpill.fullPackage")}
+          onChange={(e) => changeRemaining(e.target.value)}
+          aria-label={t("modules.einpill.remainingPills")}
+        />
+        {!remainingState.valid && (
+          <div className="alert alert--danger">{t("modules.einpill.packageValidation")}</div>
+        )}
+      </td>
+      <td>
         <span className="row">
           <Button
             type="button"
             variant="outlined"
             size="sm"
-            disabled={patch.isPending || !date || date > today || date === pkg.addedDate}
-            onClick={() => patch.mutate({ id: pkg.id, addedDate: date })}
+            disabled={patch.isPending || invalid}
+            onClick={() =>
+              patch.mutate({
+                id: pkg.id,
+                addedDate: date,
+                remainingPills: remainingState.value,
+              })
+            }
           >
             {t("modules.einpill.save")}
           </Button>
@@ -76,13 +121,19 @@ export function PackageList({ medication }: { medication: EinpillMedication }) {
   const { t } = useTranslation();
   const add = useEinpillAddPackage();
   const [date, setDate] = useState(todayInputValue());
+  const [remaining, setRemaining] = useState("");
   const today = todayInputValue();
   const error = add.error;
+  const remainingState = remainingInput(remaining);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!date || date > today) return;
-    add.mutate({ id: medication.id, addedDate: date });
+    if (!date || date > today || !remainingState.valid) return;
+    add.mutate({
+      id: medication.id,
+      addedDate: date,
+      remainingPills: remainingState.value,
+    });
   };
 
   return (
@@ -99,10 +150,28 @@ export function PackageList({ medication }: { medication: EinpillMedication }) {
             required
           />
         </Label>
-        <Button type="submit" variant="outlined" disabled={add.isPending || !date || date > today}>
+        <Label>
+          {t("modules.einpill.remainingPills")}
+          <Input
+            type="number"
+            min={1}
+            step={1}
+            value={remaining}
+            placeholder={t("modules.einpill.fullPackage")}
+            onChange={(e) => setRemaining(e.target.value)}
+          />
+        </Label>
+        <Button
+          type="submit"
+          variant="outlined"
+          disabled={add.isPending || !date || date > today || !remainingState.valid}
+        >
           {t("modules.einpill.addPackage")}
         </Button>
       </form>
+      {!remainingState.valid && (
+        <div className="alert alert--danger">{t("modules.einpill.packageValidation")}</div>
+      )}
       {error && (
         <div className="alert alert--danger">
           {t("modules.einpill.actionError", { status: statusOf(error) })}
@@ -116,6 +185,7 @@ export function PackageList({ medication }: { medication: EinpillMedication }) {
             <thead>
               <tr>
                 <th scope="col">{t("modules.einpill.addedDate")}</th>
+                <th scope="col">{t("modules.einpill.remainingPills")}</th>
                 <th scope="col">
                   <span className="sr-only">{t("modules.einpill.actions")}</span>
                 </th>
@@ -123,7 +193,10 @@ export function PackageList({ medication }: { medication: EinpillMedication }) {
             </thead>
             <tbody>
               {medication.packages.map((pkg) => (
-                <PackageRow key={pkg.id} pkg={pkg} />
+                <PackageRow
+                  key={`${pkg.id}-${pkg.addedDate}-${pkg.remainingPills ?? "full"}`}
+                  pkg={pkg}
+                />
               ))}
             </tbody>
           </table>

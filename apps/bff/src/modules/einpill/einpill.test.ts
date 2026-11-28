@@ -68,6 +68,10 @@ describe("einpill module (spec einpill)", () => {
       { name: "Bad", pillsPerPackage: 10, dailyUsage: -1 },
       { name: "Bad", pillsPerPackage: 10, dailyUsage: 101 },
       { name: "Bad", pillsPerPackage: 10, dailyUsage: "1" },
+      { name: "Bad", pillsPerPackage: 10, dailyUsage: 1, intervalDays: 0 },
+      { name: "Bad", pillsPerPackage: 10, dailyUsage: 1, intervalDays: 1.5 },
+      { name: "Bad", pillsPerPackage: 10, dailyUsage: 1, intervalDays: 10_001 },
+      { name: "Bad", pillsPerPackage: 10, dailyUsage: 1, intervalDays: "2" },
     ]) {
       expect((await post(app, "/api/einpill/medications", auth, input)).statusCode).toBe(400);
     }
@@ -76,6 +80,8 @@ describe("einpill module (spec einpill)", () => {
     expect(med.name).toBe("Ringoxid");
     expect(med.archived).toBe(false);
     expect(med.revisions).toHaveLength(1);
+    expect(med.intervalDays).toBe(1);
+    expect(med.revisions[0].intervalDays).toBe(1);
     expect(med.projection.state).toBe("untracked");
 
     const renamed = await patch(app, `/api/einpill/medications/${med.id}`, auth, {
@@ -131,11 +137,14 @@ describe("einpill module (spec einpill)", () => {
       effectiveDate: day(0),
       pillsPerPackage: 20,
       dailyUsage: 0.5,
+      intervalDays: 2,
     });
     expect(overwritten.statusCode).toBe(200);
     expect(overwritten.json().medication.revisions).toHaveLength(1);
     expect(overwritten.json().medication.pillsPerPackage).toBe(20);
     expect(overwritten.json().medication.dailyUsage).toBe(0.5);
+    expect(overwritten.json().medication.intervalDays).toBe(2);
+    expect(overwritten.json().medication.revisions[0].intervalDays).toBe(2);
 
     for (const effectiveDate of [day(-10), day(10)]) {
       const res = await put(app, `/api/einpill/medications/${med.id}/revision`, auth, {
@@ -186,6 +195,95 @@ describe("einpill module (spec einpill)", () => {
     expect((await del(app, `/api/einpill/packages/${pkgId}`, auth)).statusCode).toBe(204);
     const empty = (await get(app, "/api/einpill/medications", auth)).json().medications[0];
     expect(empty.projection.state).toBe("untracked");
+  });
+
+  it("uses the revisioned interval as a divisor in the server projection (SC-002)", async () => {
+    const { app, auth } = await testApp();
+    const med = await createMedication(app, auth, {
+      pillsPerPackage: 10,
+      dailyUsage: 1,
+      intervalDays: 2,
+      effectiveDate: day(0),
+    });
+    expect(med.intervalDays).toBe(2);
+
+    const added = await post(app, `/api/einpill/medications/${med.id}/packages`, auth, {
+      addedDate: day(0),
+    });
+    expect(added.statusCode).toBe(201);
+    expect(added.json().medication.projection).toMatchObject({
+      currentRemainingPills: 10,
+      totalRemainingPills: 10,
+      remainingDays: 20,
+      runoutDate: day(20),
+    });
+  });
+
+  it("accepts and edits whole-pill remaining amounts for started packages (SC-002)", async () => {
+    const { app, auth } = await testApp();
+    const med = await createMedication(app, auth, {
+      pillsPerPackage: 10,
+      dailyUsage: 1,
+      effectiveDate: day(-1),
+    });
+    const url = `/api/einpill/medications/${med.id}/packages`;
+    for (const remainingPills of [0, -1, 1.5, 11, "4"]) {
+      expect((await post(app, url, auth, { addedDate: day(0), remainingPills })).statusCode).toBe(
+        400,
+      );
+    }
+
+    const added = await post(app, url, auth, { addedDate: day(0), remainingPills: 4 });
+    expect(added.statusCode).toBe(201);
+    expect(added.json().medication.packages[0].remainingPills).toBe(4);
+    expect(added.json().medication.projection).toMatchObject({
+      currentRemainingPills: 4,
+      totalRemainingPills: 4,
+      remainingDays: 4,
+      runoutDate: day(4),
+    });
+
+    const pkgId = added.json().medication.packages[0].id;
+    expect((await patch(app, `/api/einpill/packages/${pkgId}`, auth, {})).statusCode).toBe(400);
+    expect(
+      (await patch(app, `/api/einpill/packages/${pkgId}`, auth, { remainingPills: 11 })).statusCode,
+    ).toBe(400);
+    const edited = await patch(app, `/api/einpill/packages/${pkgId}`, auth, { remainingPills: 3 });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json().medication.packages[0]).toMatchObject({
+      addedDate: day(0),
+      remainingPills: 3,
+    });
+    expect(edited.json().medication.projection.currentRemainingPills).toBe(3);
+
+    const cleared = await patch(app, `/api/einpill/packages/${pkgId}`, auth, {
+      remainingPills: null,
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().medication.packages[0].remainingPills).toBeNull();
+    expect(cleared.json().medication.projection.currentRemainingPills).toBe(10);
+  });
+
+  it("bounds a remaining amount by the package format effective on the addition date (SC-002)", async () => {
+    const { app, auth } = await testApp();
+    const med = await createMedication(app, auth, {
+      pillsPerPackage: 10,
+      dailyUsage: 1,
+      effectiveDate: day(-1),
+    });
+    const revised = await put(app, `/api/einpill/medications/${med.id}/revision`, auth, {
+      effectiveDate: day(-2),
+      pillsPerPackage: 5,
+      dailyUsage: 1,
+    });
+    expect(revised.statusCode).toBe(200);
+    const url = `/api/einpill/medications/${med.id}/packages`;
+    expect((await post(app, url, auth, { addedDate: day(-2), remainingPills: 6 })).statusCode).toBe(
+      400,
+    );
+    expect((await post(app, url, auth, { addedDate: day(-2), remainingPills: 5 })).statusCode).toBe(
+      201,
+    );
   });
 
   it("contributes threshold warnings to einhub with structured i18n and dedupe (SC-004, SC-007)", async () => {
@@ -287,7 +385,7 @@ describe("einpill module (spec einpill)", () => {
     const { app, auth } = await testApp();
     const modules = (await get(app, "/api/modules", auth)).json().modules;
     expect(modules.find((m: { id: string }) => m.id === "einpill")).toMatchObject({
-      version: "0.1.0",
+      version: "0.3.0",
       requires: [],
     });
   });

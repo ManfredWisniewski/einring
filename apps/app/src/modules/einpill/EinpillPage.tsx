@@ -57,6 +57,7 @@ export function EinpillPage() {
               <tr>
                 <th scope="col">{t("modules.einpill.name")}</th>
                 <th scope="col">{t("modules.einpill.dailyUsage")}</th>
+                <th scope="col">{t("modules.einpill.intervalDays")}</th>
                 <th scope="col">{t("modules.einpill.pillsPerPackage")}</th>
                 <th scope="col">{t("modules.einpill.currentSince")}</th>
                 <th scope="col">{t("modules.einpill.currentRemaining")}</th>
@@ -91,6 +92,7 @@ export function EinpillPage() {
                         </span>
                       </td>
                       <td>{formatPills(medication.dailyUsage, i18n.language)}</td>
+                      <td>{medication.intervalDays}</td>
                       <td>{medication.pillsPerPackage}</td>
                       <td>{formatDate(medication.projection.currentStartedDate, i18n.language)}</td>
                       <td>
@@ -122,7 +124,7 @@ export function EinpillPage() {
                     </tr>
                     {open && (
                       <tr key={`${medication.id}-details`}>
-                        <td colSpan={9}>
+                        <td colSpan={10}>
                           <div className="stack">
                             <MedicationEditor
                               key={medication.id}

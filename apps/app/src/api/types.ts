@@ -390,11 +390,13 @@ export interface EinpillRevision {
   effectiveDate: string;
   pillsPerPackage: number;
   dailyUsage: number;
+  intervalDays: number;
 }
 
 export interface EinpillPackage {
   id: string;
   addedDate: string;
+  remainingPills: number | null;
 }
 
 export interface EinpillProjection {
@@ -414,6 +416,7 @@ export interface EinpillMedication {
   /** Values effective at the BFF evaluation date. */
   pillsPerPackage: number;
   dailyUsage: number;
+  intervalDays: number;
   archived: boolean;
   revisions: EinpillRevision[];
   packages: EinpillPackage[];
@@ -431,6 +434,7 @@ export interface EinpillMedicationResponse {
 export interface EinpillDosageInput {
   pillsPerPackage: number;
   dailyUsage: number;
+  intervalDays?: number;
 }
 
 export interface EinpillMedicationInput extends EinpillDosageInput {

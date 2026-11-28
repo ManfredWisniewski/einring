@@ -885,8 +885,19 @@ export function useEinpillAddPackage() {
   const api = useApi();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, addedDate }: { id: string; addedDate: string }) =>
-      api.post<EinpillMedicationResponse>(`/einpill/medications/${id}/packages`, { addedDate }),
+    mutationFn: ({
+      id,
+      addedDate,
+      remainingPills,
+    }: {
+      id: string;
+      addedDate: string;
+      remainingPills?: number | null;
+    }) =>
+      api.post<EinpillMedicationResponse>(`/einpill/medications/${id}/packages`, {
+        addedDate,
+        ...(remainingPills !== undefined && { remainingPills }),
+      }),
     onSuccess: () => einpillInvalidate(qc),
   });
 }
@@ -895,8 +906,19 @@ export function useEinpillPatchPackage() {
   const api = useApi();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, addedDate }: { id: string; addedDate: string }) =>
-      api.patch<EinpillMedicationResponse>(`/einpill/packages/${id}`, { addedDate }),
+    mutationFn: ({
+      id,
+      addedDate,
+      remainingPills,
+    }: {
+      id: string;
+      addedDate?: string;
+      remainingPills?: number | null;
+    }) =>
+      api.patch<EinpillMedicationResponse>(`/einpill/packages/${id}`, {
+        ...(addedDate !== undefined && { addedDate }),
+        ...(remainingPills !== undefined && { remainingPills }),
+      }),
     onSuccess: () => einpillInvalidate(qc),
   });
 }

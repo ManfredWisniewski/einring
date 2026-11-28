@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatDate, formatPills, validDailyUsage, validPillsPerPackage } from "./format";
+import {
+  formatDate,
+  formatPills,
+  validDailyUsage,
+  validIntervalDays,
+  validPillsPerPackage,
+} from "./format";
 
 describe("einpill formatting", () => {
   it("formats decimal pills with at most three places", () => {
@@ -22,5 +28,9 @@ describe("einpill formatting", () => {
     expect(validPillsPerPackage(10_000)).toBe(true);
     expect(validPillsPerPackage(0)).toBe(false);
     expect(validPillsPerPackage(1.5)).toBe(false);
+    expect(validIntervalDays(1)).toBe(true);
+    expect(validIntervalDays(10_000)).toBe(true);
+    expect(validIntervalDays(0)).toBe(false);
+    expect(validIntervalDays(1.5)).toBe(false);
   });
 });

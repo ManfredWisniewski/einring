@@ -32,6 +32,7 @@ function medication(input: Partial<EinpillMedication>): EinpillMedication {
     name: input.name ?? "Medication",
     pillsPerPackage: input.pillsPerPackage ?? 10,
     dailyUsage: input.dailyUsage ?? 1,
+    intervalDays: input.intervalDays ?? 1,
     archived: input.archived ?? false,
     revisions: input.revisions ?? [],
     packages: input.packages ?? [],
@@ -109,6 +110,7 @@ describe("EinpillPage", () => {
     for (const column of [
       "Name",
       "Pills per day",
+      "Interval (days)",
       "Pills per package",
       "Current since",
       "Current pills",

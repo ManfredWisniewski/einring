@@ -11,7 +11,12 @@ import {
   useEinpillPutRevision,
 } from "~/api/hooks";
 import type { EinpillMedication } from "~/api/types";
-import { todayInputValue, validDailyUsage, validPillsPerPackage } from "./format";
+import {
+  todayInputValue,
+  validDailyUsage,
+  validIntervalDays,
+  validPillsPerPackage,
+} from "./format";
 
 const statusOf = (e: unknown) => (e instanceof ApiError ? e.status : "?");
 
@@ -27,6 +32,7 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState("");
   const [pills, setPills] = useState("30");
   const [usage, setUsage] = useState("1");
+  const [intervalDays, setIntervalDays] = useState("1");
   const [effectiveDate, setEffectiveDate] = useState(todayInputValue());
   const [invalid, setInvalid] = useState(false);
 
@@ -34,7 +40,13 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
     e.preventDefault();
     const pillsPerPackage = Number(pills);
     const dailyUsage = Number(usage);
-    if (!name.trim() || !validPillsPerPackage(pillsPerPackage) || !validDailyUsage(dailyUsage)) {
+    const interval = Number(intervalDays);
+    if (
+      !name.trim() ||
+      !validPillsPerPackage(pillsPerPackage) ||
+      !validDailyUsage(dailyUsage) ||
+      !validIntervalDays(interval)
+    ) {
       setInvalid(true);
       return;
     }
@@ -44,6 +56,7 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
         name: name.trim(),
         pillsPerPackage,
         dailyUsage,
+        intervalDays: interval,
         ...(effectiveDate ? { effectiveDate } : {}),
       },
       { onSuccess: onDone },
@@ -79,6 +92,18 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
             step={0.001}
             value={usage}
             onChange={(e) => setUsage(e.target.value)}
+            required
+          />
+        </Label>
+        <Label>
+          {t("modules.einpill.intervalDays")}
+          <Input
+            type="number"
+            min={1}
+            max={10000}
+            step={1}
+            value={intervalDays}
+            onChange={(e) => setIntervalDays(e.target.value)}
             required
           />
         </Label>
@@ -120,6 +145,7 @@ export function MedicationEditor({
   const [effectiveDate, setEffectiveDate] = useState(todayInputValue());
   const [pills, setPills] = useState(String(medication.pillsPerPackage));
   const [usage, setUsage] = useState(String(medication.dailyUsage));
+  const [intervalDays, setIntervalDays] = useState(String(medication.intervalDays));
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [invalidName, setInvalidName] = useState(false);
   const [invalidRevision, setInvalidRevision] = useState(false);
@@ -128,9 +154,10 @@ export function MedicationEditor({
     setName(medication.name);
     setPills(String(medication.pillsPerPackage));
     setUsage(String(medication.dailyUsage));
+    setIntervalDays(String(medication.intervalDays));
     setConfirmDelete(false);
     setInvalidName(false);
-  }, [medication.name, medication.pillsPerPackage, medication.dailyUsage]);
+  }, [medication.name, medication.pillsPerPackage, medication.dailyUsage, medication.intervalDays]);
 
   const saveName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,12 +173,24 @@ export function MedicationEditor({
     e.preventDefault();
     const pillsPerPackage = Number(pills);
     const dailyUsage = Number(usage);
-    if (!effectiveDate || !validPillsPerPackage(pillsPerPackage) || !validDailyUsage(dailyUsage)) {
+    const interval = Number(intervalDays);
+    if (
+      !effectiveDate ||
+      !validPillsPerPackage(pillsPerPackage) ||
+      !validDailyUsage(dailyUsage) ||
+      !validIntervalDays(interval)
+    ) {
       setInvalidRevision(true);
       return;
     }
     setInvalidRevision(false);
-    putRevision.mutate({ id: medication.id, effectiveDate, pillsPerPackage, dailyUsage });
+    putRevision.mutate({
+      id: medication.id,
+      effectiveDate,
+      pillsPerPackage,
+      dailyUsage,
+      intervalDays: interval,
+    });
   };
 
   const writeError = patch.error ?? putRevision.error ?? deleteMedication.error;
@@ -205,6 +244,18 @@ export function MedicationEditor({
               step={0.001}
               value={usage}
               onChange={(e) => setUsage(e.target.value)}
+              required
+            />
+          </Label>
+          <Label>
+            {t("modules.einpill.intervalDays")}
+            <Input
+              type="number"
+              min={1}
+              max={10000}
+              step={1}
+              value={intervalDays}
+              onChange={(e) => setIntervalDays(e.target.value)}
               required
             />
           </Label>

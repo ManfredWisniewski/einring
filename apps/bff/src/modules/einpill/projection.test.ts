@@ -1,15 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { projectInventory } from "./projection.js";
 
-const rev = (effectiveDate: string, pillsPerPackage: number, usageMilli: number) => ({
+const rev = (
+  effectiveDate: string,
+  pillsPerPackage: number,
+  usageMilli: number,
+  intervalDays = 1,
+) => ({
   effectiveDate,
   pillsPerPackage,
   usageMilli,
+  intervalDays,
 });
-const pkg = (id: string, addedDate: string, createdAt = `${addedDate} 08:00:00`) => ({
+const pkg = (
+  id: string,
+  addedDate: string,
+  createdAt = `${addedDate} 08:00:00`,
+  remainingPills: number | null = null,
+) => ({
   id,
   addedDate,
   createdAt,
+  remainingPills,
 });
 
 describe("einpill projection", () => {
@@ -31,6 +43,22 @@ describe("einpill projection", () => {
     });
   });
 
+  it("uses a custom remaining amount as the package starting quantity", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 30, 1000)],
+      [pkg("partial", "2026-01-01", "2026-01-01 08:00:00", 4)],
+      "2026-01-02",
+    );
+    expect(p).toMatchObject({
+      state: "active",
+      currentPackageId: "partial",
+      currentRemainingPills: 3,
+      totalRemainingPills: 3,
+      remainingDays: 3,
+      runoutDate: "2026-01-05",
+    });
+  });
+
   it("uses exact decimal milli-pill arithmetic", () => {
     const p = projectInventory(
       [rev("2026-01-01", 7, 2000)],
@@ -40,6 +68,41 @@ describe("einpill projection", () => {
     expect(p.currentRemainingPills).toBe(1);
     expect(p.remainingDays).toBe(1);
     expect(p.runoutDate).toBe("2026-01-05");
+  });
+
+  it("divides daily usage by the interval", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 10, 1000, 2)],
+      [pkg("a", "2026-01-01")],
+      "2026-01-02",
+    );
+    expect(p).toMatchObject({
+      currentRemainingPills: 9.5,
+      totalRemainingPills: 9.5,
+      remainingDays: 19,
+      runoutDate: "2026-01-21",
+    });
+  });
+
+  it("does not round repeating interval rates before calculating runout", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 1, 1000, 3)],
+      [pkg("a", "2026-01-01")],
+      "2026-01-02",
+    );
+    expect(p.currentRemainingPills).toBe(0.667);
+    expect(p.remainingDays).toBe(2);
+    expect(p.runoutDate).toBe("2026-01-04");
+  });
+
+  it("applies interval revisions piecewise by consumption date", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 5, 1000, 1), rev("2026-01-04", 5, 1000, 2)],
+      [pkg("a", "2026-01-01")],
+      "2026-01-04",
+    );
+    expect(p.currentRemainingPills).toBe(2);
+    expect(p.runoutDate).toBe("2026-01-08");
   });
 
   it("keeps deterministic same-date order and counts unopened spares", () => {
