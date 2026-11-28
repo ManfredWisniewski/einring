@@ -74,7 +74,8 @@
 - `INSTANCE_NAME` sets the deployment's display name at runtime (no rebuild); it appears in the app header, browser tab (`<title>` of the served `index.html`), and name-bearing strings via `{{name}}` interpolation (DE + EN).
 - `GET /api/config` exposes `name`, `tagline`, `cssVars` and `theme` without authentication; `name` defaults to `Einring` when unset.
 - `INSTANCE_TAGLINE` overrides the login-page tagline; unset = app default, empty string hides it.
-- `INSTANCE_THEME` selects a named theme shipped with the BFF (`apps/bff/themes/<name>.json`, e.g. `wuttke`); its `light`/`dark` variable maps are injected into `index.html` as `:root{}` + `[data-theme="dark"]{}` blocks and served via `GET /api/config` for the dev server. Unknown names, non-`--` keys or unsafe values fail config at startup.
+- `INSTANCE_THEME` selects a named theme shipped with the BFF (`apps/bff/themes/<name>.json` — `arr`, `manni`, `trurl`, `wit`, `wuttke`); its `light`/`dark` variable maps are injected into `index.html` as `:root{}` + `[data-theme="dark"]{}` blocks and served via `GET /api/config` for the dev server. Unknown names, non-`--` keys or unsafe values fail config at startup.
+- Theme files are generated, not hand-written: `pnpm themes:build` (`scripts/build-themes.mjs`) builds the biti submodule's tokens and emits every `apps/bff/themes/<name>.json` from the curated biti-var → einring-var mapping table — colors per color scheme, full-fidelity dimensions (radius, spacing, font sizes up to lg, typeface). The output is deterministic; regenerating after a biti pin bump produces diffable artifacts. `--font-size-xl…6xl` and `--box-shadow-*` have no biti source and stay einring defaults.
 - `INSTANCE_CSS_VARS` (JSON map of `--var:value`) is injected as a `:root{}` style block into `index.html` so branding applies before first paint; it is emitted after the theme block, so explicit overrides win. Malformed JSON, non-`--` keys or unsafe values fail config at startup.
 - Whitelabel + `MODULES` compose: a deployment can run a restricted module set under a different title on the same image.
 
@@ -187,6 +188,7 @@
 - The app header gains a hamburger menu where the info button was, with items **Modules** and **Info**; Info opens the existing popover content, Modules opens a dialog listing every BFF-enabled module (except einhub) with a checkbox — unchecking adds the id to the caller's disabled set; DE + EN + RU + FR.
 - A disabled module disappears from the nav for that user (merged with the D46 nextcloud feature toggles), its EinHub notifications are filtered out of the displayed feed, and the Monitor Authentik tab hides when `authentik` is disabled. Routes and BFF endpoints keep working — preference-level filtering, not authorization (same as D46); server-side enablement stays `MODULES`.
 - Re-enabling restores the module's nav entry and its previously collected EinHub items (the feed keeps collecting server-side).
+- Every module settings page (D59) carries a "display in main menu" toggle at its top — the same `disabled` set as the Modules dialog, scoped to that module; toggling either surface updates the other.
 
 ### A24 EinMusic module (upload + playback + playlists + Navidrome)
 

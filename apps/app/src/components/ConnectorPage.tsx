@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError } from "~/api/client";
 import { useConnectorConnect, useConnectorDisconnect, useConnectorStatus } from "~/api/hooks";
+import { ModuleMenuToggle } from "~/components/ModuleMenuToggle";
 
 /**
  * Shared connect/disconnect screen for connector modules (D41). `service` is the
@@ -151,6 +152,11 @@ export function ConnectorPage({ service, userPass }: { service: string; userPass
  */
 export function connectorSettings(service: string, userPass?: boolean) {
   return function ConnectorSettings() {
-    return <ConnectorPage service={service} userPass={userPass} />;
+    return (
+      <div className="stack">
+        <ModuleMenuToggle moduleId={service} />
+        <ConnectorPage service={service} userPass={userPass} />
+      </div>
+    );
   };
 }

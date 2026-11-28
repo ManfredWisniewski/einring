@@ -6,6 +6,7 @@
   "nav": {
     "label": "Modules",
     "logout": "Se déconnecter",
+    "showInMenu": "Afficher dans le menu principal",
     "search": "Rechercher des modules…",
     "tags": "Étiquettes",
     "noMatches": "Aucun module ne correspond.",

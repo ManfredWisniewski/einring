@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApiError } from "~/api/client";
 import { useEmailAccounts, useEmailRemoveAccount } from "~/api/hooks";
+import { ModuleMenuToggle } from "~/components/ModuleMenuToggle";
 import { EmailAccountForm } from "./EmailAccountForm";
 
 /** Email settings surface (D59): manage mail accounts — list, add, remove (D60). */
@@ -20,6 +21,7 @@ export function EmailSettings() {
 
   return (
     <div className="stack">
+      <ModuleMenuToggle moduleId="email" />
       <Card>
         <CardHeader>
           <CardTitle>{t("modules.email.accounts")}</CardTitle>

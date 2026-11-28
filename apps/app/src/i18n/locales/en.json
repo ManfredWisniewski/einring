@@ -1,11 +1,12 @@
 {
   "app": {
     "name": "Einring",
-    "tagline": "One ring to control them all"
+    "tagline": "Einring to control them all"
   },
   "nav": {
     "label": "Modules",
     "logout": "Sign out",
+    "showInMenu": "Display in main menu",
     "search": "Search modules…",
     "tags": "Tags",
     "noMatches": "No modules match.",

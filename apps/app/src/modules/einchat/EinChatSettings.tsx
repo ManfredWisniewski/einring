@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError } from "~/api/client";
 import { useCreateMcpToken, useMcpTokens, useRevokeMcpToken } from "~/api/hooks";
+import { ModuleMenuToggle } from "~/components/ModuleMenuToggle";
 
 /** EinChat settings surface (D59): MCP access tokens — create, list, revoke. */
 export function EinChatSettings() {
@@ -22,6 +23,7 @@ export function EinChatSettings() {
 
   return (
     <div className="stack">
+      <ModuleMenuToggle moduleId="einchat" />
       <Card>
         <CardHeader>
           <CardTitle>{t("modules.einchat.mcpTitle")}</CardTitle>
