@@ -7,21 +7,29 @@ export interface EinpillRevisionInput {
   createdAt?: string;
 }
 
+export interface EinpillPauseInput {
+  startDate: string;
+  /** Null while the pause is still open. */
+  endDate: string | null;
+}
+
 export interface EinpillPackageInput {
   id: string;
   addedDate: string;
   remainingPills?: number | null;
+  pauses?: EinpillPauseInput[];
   createdAt?: string;
 }
 
 export interface EinpillProjection {
-  state: "untracked" | "active" | "exhausted";
+  state: "untracked" | "active" | "paused" | "exhausted";
   currentPackageId: string | null;
   currentStartedDate: string | null;
   currentRemainingPills: number;
   sparePackages: number;
   totalRemainingPills: number;
-  remainingDays: number;
+  /** Null while the current package is paused; zero for exhausted stock. */
+  remainingDays: number | null;
   runoutDate: string | null;
 }
 
@@ -62,6 +70,34 @@ function normalizeRevisions(revisions: EinpillRevisionInput[]): NormalizedRevisi
   const sorted = sortRevisions(revisions);
   if (sorted.length === 0) throw new Error("einpill projection requires at least one revision");
   return sorted.map((r) => ({ ...r, effectiveDay: dayNumber(r.effectiveDate) }));
+}
+
+interface NormalizedPause {
+  startDay: number;
+  /** Exclusive resume day; Infinity while the pause is open. */
+  endDay: number;
+}
+
+function normalizePauses(pauses: EinpillPauseInput[] | undefined): NormalizedPause[] {
+  return (pauses ?? [])
+    .map((p) => ({
+      startDay: dayNumber(p.startDate),
+      endDay: p.endDate === null ? Number.POSITIVE_INFINITY : dayNumber(p.endDate),
+    }))
+    .filter((p) => p.endDay > p.startDay)
+    .sort((a, b) => a.startDay - b.startDay);
+}
+
+function pauseAt(pauses: NormalizedPause[], day: number): NormalizedPause | undefined {
+  return pauses.find((p) => p.startDay <= day && day < p.endDay);
+}
+
+function nextPauseStart(pauses: NormalizedPause[], day: number, boundary: number): number {
+  let next = boundary;
+  for (const p of pauses) {
+    if (p.startDay > day && p.startDay < next) next = p.startDay;
+  }
+  return next;
 }
 
 /**
@@ -187,16 +223,26 @@ function consumptionMilliRational(
   startDay: number,
   endDay: number,
   revisionInput: EinpillRevisionInput[],
+  pauseInput?: EinpillPauseInput[],
 ): Rational {
   if (endDay <= startDay) return { num: 0n, den: 1n };
   const revisions = normalizeRevisions(revisionInput);
+  const pauses = normalizePauses(pauseInput);
   let total: Rational = { num: 0n, den: 1n };
   let cursor = startDay;
   while (cursor < endDay) {
+    const pause = pauseAt(pauses, cursor);
+    if (pause) {
+      cursor = Math.min(endDay, pause.endDay);
+      continue;
+    }
     const index = revisionIndexAt(revisions, cursor);
     const revision = requiredAt(revisions, index);
-    const nextBoundary =
-      index + 1 < revisions.length ? requiredAt(revisions, index + 1).effectiveDay : endDay;
+    const nextBoundary = nextPauseStart(
+      pauses,
+      cursor,
+      index + 1 < revisions.length ? requiredAt(revisions, index + 1).effectiveDay : endDay,
+    );
     const segmentEnd = Math.min(endDay, nextBoundary);
     if (segmentEnd <= cursor) {
       // Defensive guard against malformed duplicate boundaries; persisted input cannot produce one.
@@ -212,35 +258,87 @@ function consumptionMilliRational(
   return total;
 }
 
-/** Milli-pills consumed on the complete calendar days in `[startDay, endDay)`. */
+/** Milli-pills consumed on the complete, unpaused calendar days in `[startDay, endDay)`. */
 export function consumptionMilli(
   startDay: number,
   endDay: number,
   revisionInput: EinpillRevisionInput[],
+  pauseInput?: EinpillPauseInput[],
 ): number {
-  return rationalToNumber(consumptionMilliRational(startDay, endDay, revisionInput));
+  return rationalToNumber(consumptionMilliRational(startDay, endDay, revisionInput, pauseInput));
 }
 
-/** First UTC calendar day on which `quantityMilli` is fully consumed, walking revision segments. */
+/**
+ * First UTC calendar day on which `quantityMilli` is fully consumed, walking
+ * revision and pause segments. Returns Infinity while an open pause makes
+ * exhaustion indefinite.
+ */
 export function exhaustionAfter(
   startDay: number,
   quantityMilli: number,
   revisionInput: EinpillRevisionInput[],
+  pauseInput?: EinpillPauseInput[],
 ): number {
   const revisions = normalizeRevisions(revisionInput);
+  const pauses = normalizePauses(pauseInput);
   let cursor = startDay;
   let remaining = rationalInteger(quantityMilli);
   while (compareRational(remaining, { num: 0n, den: 1n }) > 0) {
+    const pause = pauseAt(pauses, cursor);
+    if (pause) {
+      if (!Number.isFinite(pause.endDay)) return Number.POSITIVE_INFINITY;
+      cursor = pause.endDay;
+      continue;
+    }
     const index = revisionIndexAt(revisions, cursor);
     const revision = requiredAt(revisions, index);
     const rate = usageRateMilliPerDay(revision);
     const daysNeeded = ceilDaysNeeded(remaining, rate);
-    if (index + 1 >= revisions.length) return cursor + Number(daysNeeded);
-    const nextBoundary = requiredAt(revisions, index + 1).effectiveDay;
-    const daysInSegment = nextBoundary - cursor;
-    if (daysNeeded <= BigInt(daysInSegment)) return cursor + Number(daysNeeded);
-    remaining = subtractRational(remaining, multiplyRationalByInteger(rate, daysInSegment));
-    cursor = nextBoundary;
+    const boundary = nextPauseStart(
+      pauses,
+      cursor,
+      index + 1 < revisions.length
+        ? requiredAt(revisions, index + 1).effectiveDay
+        : Number.POSITIVE_INFINITY,
+    );
+    if (!Number.isFinite(boundary) || daysNeeded <= BigInt(boundary - cursor)) {
+      return cursor + Number(daysNeeded);
+    }
+    remaining = subtractRational(remaining, multiplyRationalByInteger(rate, boundary - cursor));
+    cursor = boundary;
+  }
+  return cursor;
+}
+
+/**
+ * UTC day number on which the `cycleDays`-th unpaused day starting at
+ * `anchorDay` completes — the day a medication cycle auto-pauses. Returns
+ * Infinity if an open pause interrupts the countdown.
+ */
+export function cycleAutoPauseDay(
+  anchorDay: number,
+  cycleDays: number,
+  pauseInput?: EinpillPauseInput[],
+): number {
+  if (!Number.isSafeInteger(cycleDays) || cycleDays <= 0) {
+    throw new Error("einpill projection cycle length must be a positive integer day count");
+  }
+  const pauses = normalizePauses(pauseInput);
+  let cursor = anchorDay;
+  let remaining = cycleDays;
+  while (remaining > 0) {
+    const pause = pauseAt(pauses, cursor);
+    if (pause) {
+      if (!Number.isFinite(pause.endDay)) return Number.POSITIVE_INFINITY;
+      cursor = pause.endDay;
+      continue;
+    }
+    const boundary = nextPauseStart(pauses, cursor, Number.POSITIVE_INFINITY);
+    if (!Number.isFinite(boundary) || remaining <= boundary - cursor) {
+      return cursor + remaining;
+    }
+    remaining -= boundary - cursor;
+    cursor = boundary;
   }
   return cursor;
 }
@@ -285,7 +383,7 @@ export function projectInventory(
     const revision = requiredAt(revisions, revisionIndexAt(revisions, addedDay));
     const quantityMilli = (pkg.remainingPills ?? revision.pillsPerPackage) * 1000;
     const startDay = previousEnd === null ? addedDay : Math.max(addedDay, previousEnd);
-    const endDay = exhaustionAfter(startDay, quantityMilli, revisions);
+    const endDay = exhaustionAfter(startDay, quantityMilli, revisions, pkg.pauses);
     states.push({ pkg, quantityMilli, startDay, endDay });
     previousEnd = endDay;
   }
@@ -308,10 +406,25 @@ export function projectInventory(
   const current = requiredAt(states, currentIndex);
   const currentRemainingMilli = subtractRational(
     rationalInteger(current.quantityMilli),
-    consumptionMilliRational(current.startDay, todayDay, revisions),
+    consumptionMilliRational(current.startDay, todayDay, revisions, current.pkg.pauses),
   );
   const spareMilli = states.slice(currentIndex + 1).reduce((sum, s) => sum + s.quantityMilli, 0);
   const totalRemainingMilli = addRational(currentRemainingMilli, rationalInteger(spareMilli));
+  const paused = normalizePauses(current.pkg.pauses).some(
+    (p) => p.startDay <= todayDay && !Number.isFinite(p.endDay),
+  );
+  if (paused) {
+    return {
+      state: "paused",
+      currentPackageId: current.pkg.id,
+      currentStartedDate: dayDate(current.startDay),
+      currentRemainingPills: rationalMilliToPills(currentRemainingMilli),
+      sparePackages: states.length - currentIndex - 1,
+      totalRemainingPills: rationalMilliToPills(totalRemainingMilli),
+      remainingDays: null,
+      runoutDate: null,
+    };
+  }
   return {
     state: "active",
     currentPackageId: current.pkg.id,

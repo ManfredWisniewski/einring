@@ -176,6 +176,8 @@ export interface EinpillMedicationRow {
   sub: string;
   name: string;
   archived: number;
+  /** Unpaused-day budget before the current package auto-pauses; null means no cycle. */
+  cycleDays: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -204,9 +206,22 @@ export interface EinpillPackageRow {
   updatedAt: string;
 }
 
+/** One pause period for an EinPill package; null endDate means currently paused. */
+export interface EinpillPackagePauseRow {
+  id: string;
+  sub: string;
+  medicationId: string;
+  packageId: string;
+  startDate: string;
+  endDate: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface EinpillMedicationPatch {
   name?: string;
   archived?: number;
+  cycleDays?: number | null;
 }
 
 export interface Store {
@@ -381,6 +396,16 @@ export interface Store {
     patch: { addedDate?: string; remainingPills?: number | null },
   ): EinpillPackageRow | undefined;
   deleteEinpillPackage(sub: string, id: string): boolean;
+  createEinpillPackagePause(
+    pause: Omit<EinpillPackagePauseRow, "createdAt" | "updatedAt">,
+  ): EinpillPackagePauseRow;
+  getOpenEinpillPackagePause(sub: string, packageId: string): EinpillPackagePauseRow | undefined;
+  listEinpillPackagePauses(sub: string, medicationId: string): EinpillPackagePauseRow[];
+  closeEinpillPackagePause(
+    sub: string,
+    id: string,
+    endDate: string,
+  ): EinpillPackagePauseRow | undefined;
   close(): void;
 }
 
@@ -555,6 +580,7 @@ CREATE TABLE IF NOT EXISTS einpill_medications (
   sub TEXT NOT NULL,
   name TEXT NOT NULL,
   archived INTEGER NOT NULL DEFAULT 0,
+  cycle_days INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -584,6 +610,20 @@ CREATE TABLE IF NOT EXISTS einpill_package_additions (
 );
 CREATE INDEX IF NOT EXISTS einpill_packages_med
   ON einpill_package_additions(sub, medication_id, added_date, created_at);
+CREATE TABLE IF NOT EXISTS einpill_package_pauses (
+  id TEXT PRIMARY KEY,
+  sub TEXT NOT NULL,
+  medication_id TEXT NOT NULL,
+  package_id TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS einpill_pauses_med
+  ON einpill_package_pauses(sub, medication_id, package_id, start_date);
+CREATE UNIQUE INDEX IF NOT EXISTS einpill_open_pause
+  ON einpill_package_pauses(sub, package_id) WHERE end_date IS NULL;
 `;
 
 /** Additive migrations for existing databases (SCHEMA covers fresh ones). */
@@ -639,6 +679,14 @@ function migrate(db: DatabaseSync) {
   );
   if (!einpillPackageCols.has("remaining_pills")) {
     db.exec("ALTER TABLE einpill_package_additions ADD COLUMN remaining_pills INTEGER");
+  }
+  const einpillMedCols = new Set(
+    (db.prepare("PRAGMA table_info(einpill_medications)").all() as { name: string }[]).map(
+      (c) => c.name,
+    ),
+  );
+  if (!einpillMedCols.has("cycle_days")) {
+    db.exec("ALTER TABLE einpill_medications ADD COLUMN cycle_days INTEGER");
   }
 }
 
@@ -888,15 +936,15 @@ export function openStore(path: string): Store {
     "INSERT OR IGNORE INTO eintime_entry_tags (entry_id, tag_id) VALUES (?, ?)",
   );
 
-  const EINPILL_MED_COLS =
-    "id, sub, name, archived, created_at AS createdAt, updated_at AS updatedAt";
+  const EINPILL_MED_COLS = `id, sub, name, archived, cycle_days AS cycleDays,
+    created_at AS createdAt, updated_at AS updatedAt`;
   const EINPILL_REV_COLS = `id, sub, medication_id AS medicationId, effective_date AS effectiveDate,
     pills_per_package AS pillsPerPackage, usage_milli AS usageMilli, interval_days AS intervalDays,
     created_at AS createdAt, updated_at AS updatedAt`;
   const EINPILL_PKG_COLS = `id, sub, medication_id AS medicationId, added_date AS addedDate,
     remaining_pills AS remainingPills, created_at AS createdAt, updated_at AS updatedAt`;
   const putEinpillMed = db.prepare(
-    "INSERT INTO einpill_medications (id, sub, name, archived) VALUES (?, ?, ?, ?)",
+    "INSERT INTO einpill_medications (id, sub, name, archived, cycle_days) VALUES (?, ?, ?, ?, ?)",
   );
   const getEinpillMed = db.prepare(
     `SELECT ${EINPILL_MED_COLS} FROM einpill_medications WHERE sub = ? AND id = ?`,
@@ -941,6 +989,31 @@ export function openStore(path: string): Store {
   );
   const delEinpillPkgsForMed = db.prepare(
     "DELETE FROM einpill_package_additions WHERE sub = ? AND medication_id = ?",
+  );
+  const EINPILL_PAUSE_COLS = `id, sub, medication_id AS medicationId, package_id AS packageId,
+    start_date AS startDate, end_date AS endDate, created_at AS createdAt, updated_at AS updatedAt`;
+  const putEinpillPause = db.prepare(
+    `INSERT INTO einpill_package_pauses (id, sub, medication_id, package_id, start_date, end_date)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const getEinpillPause = db.prepare(
+    `SELECT ${EINPILL_PAUSE_COLS} FROM einpill_package_pauses WHERE sub = ? AND id = ?`,
+  );
+  const getOpenEinpillPause = db.prepare(
+    `SELECT ${EINPILL_PAUSE_COLS} FROM einpill_package_pauses WHERE sub = ? AND package_id = ? AND end_date IS NULL`,
+  );
+  const listEinpillPauses = db.prepare(
+    `SELECT ${EINPILL_PAUSE_COLS} FROM einpill_package_pauses WHERE sub = ? AND medication_id = ? ORDER BY start_date, created_at, id`,
+  );
+  const closeEinpillPause = db.prepare(
+    `UPDATE einpill_package_pauses SET end_date = ?, updated_at = datetime('now')
+     WHERE sub = ? AND id = ? AND end_date IS NULL`,
+  );
+  const delEinpillPausesForMed = db.prepare(
+    "DELETE FROM einpill_package_pauses WHERE sub = ? AND medication_id = ?",
+  );
+  const delEinpillPausesForPkg = db.prepare(
+    "DELETE FROM einpill_package_pauses WHERE sub = ? AND package_id = ?",
   );
 
   const escapeLike = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -1237,7 +1310,13 @@ export function openStore(path: string): Store {
     createEinpillMedication: (medication, revision) => {
       db.exec("BEGIN");
       try {
-        putEinpillMed.run(medication.id, medication.sub, medication.name, medication.archived);
+        putEinpillMed.run(
+          medication.id,
+          medication.sub,
+          medication.name,
+          medication.archived,
+          medication.cycleDays,
+        );
         putEinpillRev.run(
           revision.id,
           revision.sub,
@@ -1262,7 +1341,7 @@ export function openStore(path: string): Store {
       ) as unknown as EinpillMedicationRow[],
     updateEinpillMedication: (sub, id, patch) => {
       const sets: string[] = ["updated_at = datetime('now')"];
-      const args: (string | number)[] = [];
+      const args: (string | number | null)[] = [];
       if (patch.name !== undefined) {
         sets.push("name = ?");
         args.push(patch.name);
@@ -1270,6 +1349,10 @@ export function openStore(path: string): Store {
       if (patch.archived !== undefined) {
         sets.push("archived = ?");
         args.push(patch.archived);
+      }
+      if (patch.cycleDays !== undefined) {
+        sets.push("cycle_days = ?");
+        args.push(patch.cycleDays);
       }
       args.push(sub, id);
       const res = db
@@ -1282,6 +1365,7 @@ export function openStore(path: string): Store {
       db.exec("BEGIN");
       try {
         delEinpillRevsForMed.run(sub, id);
+        delEinpillPausesForMed.run(sub, id);
         delEinpillPkgsForMed.run(sub, id);
         const res = delEinpillMed.run(sub, id);
         db.exec("COMMIT");
@@ -1335,7 +1419,38 @@ export function openStore(path: string): Store {
       if (res.changes === 0) return undefined;
       return getEinpillPkg.get(sub, id) as unknown as EinpillPackageRow;
     },
-    deleteEinpillPackage: (sub, id) => delEinpillPkg.run(sub, id).changes > 0,
+    deleteEinpillPackage: (sub, id) => {
+      db.exec("BEGIN");
+      try {
+        delEinpillPausesForPkg.run(sub, id);
+        const res = delEinpillPkg.run(sub, id);
+        db.exec("COMMIT");
+        return res.changes > 0;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+    createEinpillPackagePause: (pause) => {
+      putEinpillPause.run(
+        pause.id,
+        pause.sub,
+        pause.medicationId,
+        pause.packageId,
+        pause.startDate,
+        pause.endDate,
+      );
+      return getEinpillPause.get(pause.sub, pause.id) as unknown as EinpillPackagePauseRow;
+    },
+    getOpenEinpillPackagePause: (sub, packageId) =>
+      getOpenEinpillPause.get(sub, packageId) as unknown as EinpillPackagePauseRow | undefined,
+    listEinpillPackagePauses: (sub, medicationId) =>
+      listEinpillPauses.all(sub, medicationId) as unknown as EinpillPackagePauseRow[],
+    closeEinpillPackagePause: (sub, id, endDate) => {
+      const res = closeEinpillPause.run(endDate, sub, id);
+      if (res.changes === 0) return undefined;
+      return getEinpillPause.get(sub, id) as unknown as EinpillPackagePauseRow;
+    },
     close: () => db.close(),
   };
 }

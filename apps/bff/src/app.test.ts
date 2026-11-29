@@ -5084,7 +5084,7 @@ describe("module framework", () => {
         { id: "postges", version: "0.1.0", requires: [] },
         { id: "itsaplan", version: "0.1.0", requires: [] },
         { id: "eintime", version: "0.1.0", requires: [] },
-        { id: "einpill", version: "0.3.0", requires: [] },
+        { id: "einpill", version: "0.6.0", requires: [] },
       ],
     });
   });

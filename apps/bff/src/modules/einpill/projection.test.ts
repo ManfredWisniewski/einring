@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectInventory } from "./projection.js";
+import { cycleAutoPauseDay, dayNumber, projectInventory } from "./projection.js";
 
 const rev = (
   effectiveDate: string,
@@ -178,5 +178,99 @@ describe("einpill projection", () => {
       remainingDays: 0,
       totalRemainingPills: 0,
     });
+  });
+
+  it("consumes nothing during a closed pause", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 10, 1000)],
+      [
+        {
+          ...pkg("a", "2026-01-01"),
+          pauses: [{ startDate: "2026-01-03", endDate: "2026-01-06" }],
+        },
+      ],
+      "2026-01-07",
+    );
+    // Days 1-2 and 6 consumed; days 3-5 were paused.
+    expect(p).toMatchObject({
+      state: "active",
+      currentPackageId: "a",
+      currentRemainingPills: 7,
+      runoutDate: "2026-01-14",
+      remainingDays: 7,
+    });
+  });
+
+  it("supports repeated pause periods on one package", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 10, 1000)],
+      [
+        {
+          ...pkg("a", "2026-01-01"),
+          pauses: [
+            { startDate: "2026-01-03", endDate: "2026-01-05" },
+            { startDate: "2026-01-08", endDate: "2026-01-10" },
+          ],
+        },
+      ],
+      "2026-01-11",
+    );
+    // 10 calendar days elapsed, 4 of them paused → 6 pills consumed.
+    expect(p.currentRemainingPills).toBe(4);
+    expect(p.runoutDate).toBe("2026-01-15");
+  });
+
+  it("reports an open pause as paused without a finite runout", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 30, 1000)],
+      [
+        {
+          ...pkg("a", "2026-01-01"),
+          pauses: [{ startDate: "2026-01-10", endDate: null }],
+        },
+        pkg("spare", "2026-01-02", "2026-01-02 08:00:00"),
+      ],
+      "2026-01-10",
+    );
+    expect(p).toMatchObject({
+      state: "paused",
+      currentPackageId: "a",
+      currentRemainingPills: 21,
+      sparePackages: 1,
+      totalRemainingPills: 51,
+      remainingDays: null,
+      runoutDate: null,
+    });
+  });
+
+  it("keeps consuming until the pause start day", () => {
+    const p = projectInventory(
+      [rev("2026-01-01", 10, 1000)],
+      [
+        {
+          ...pkg("a", "2026-01-01"),
+          pauses: [{ startDate: "2026-01-05", endDate: "2026-01-06" }],
+        },
+      ],
+      "2026-01-06",
+    );
+    // Days 1-4 consumed; day 5 was paused.
+    expect(p.currentRemainingPills).toBe(6);
+    expect(p.runoutDate).toBe("2026-01-12");
+  });
+
+  it("counts unpaused days for the cycle auto-pause day", () => {
+    // 14 unpaused days from the anchor pause on the 15th day.
+    expect(cycleAutoPauseDay(dayNumber("2026-01-01"), 14)).toBe(dayNumber("2026-01-15"));
+    // A closed pause inside the budget shifts the auto-pause day by its length.
+    expect(
+      cycleAutoPauseDay(dayNumber("2026-01-01"), 5, [
+        { startDate: "2026-01-03", endDate: "2026-01-06" },
+      ]),
+    ).toBe(dayNumber("2026-01-09"));
+    // An open pause makes the countdown indefinite.
+    expect(
+      cycleAutoPauseDay(dayNumber("2026-01-01"), 5, [{ startDate: "2026-01-03", endDate: null }]),
+    ).toBe(Number.POSITIVE_INFINITY);
   });
 });

@@ -13,6 +13,7 @@ import {
 import type { EinpillMedication } from "~/api/types";
 import {
   todayInputValue,
+  validCycleDays,
   validDailyUsage,
   validIntervalDays,
   validPillsPerPackage,
@@ -26,13 +27,20 @@ function ErrorText({ error, prefix }: { error: unknown; prefix: string }) {
   return <div className="alert alert--danger">{t(prefix, { status: statusOf(error) })}</div>;
 }
 
-export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
+export function CreateMedicationForm({
+  onCancel,
+  onCreated,
+}: {
+  onCancel: () => void;
+  onCreated: (medication: EinpillMedication) => void;
+}) {
   const { t } = useTranslation();
   const create = useEinpillCreateMedication();
   const [name, setName] = useState("");
   const [pills, setPills] = useState("30");
   const [usage, setUsage] = useState("1");
   const [intervalDays, setIntervalDays] = useState("1");
+  const [cycleDays, setCycleDays] = useState("");
   const [effectiveDate, setEffectiveDate] = useState(todayInputValue());
   const [invalid, setInvalid] = useState(false);
 
@@ -41,11 +49,13 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
     const pillsPerPackage = Number(pills);
     const dailyUsage = Number(usage);
     const interval = Number(intervalDays);
+    const cycle = cycleDays.trim() === "" ? null : Number(cycleDays);
     if (
       !name.trim() ||
       !validPillsPerPackage(pillsPerPackage) ||
       !validDailyUsage(dailyUsage) ||
-      !validIntervalDays(interval)
+      !validIntervalDays(interval) ||
+      (cycle !== null && !validCycleDays(cycle))
     ) {
       setInvalid(true);
       return;
@@ -57,9 +67,10 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
         pillsPerPackage,
         dailyUsage,
         intervalDays: interval,
+        cycleDays: cycle,
         ...(effectiveDate ? { effectiveDate } : {}),
       },
-      { onSuccess: onDone },
+      { onSuccess: ({ medication }) => onCreated(medication) },
     );
   };
 
@@ -108,6 +119,18 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
           />
         </Label>
         <Label>
+          {t("modules.einpill.cycleDays")}
+          <Input
+            type="number"
+            min={1}
+            max={10000}
+            step={1}
+            value={cycleDays}
+            onChange={(e) => setCycleDays(e.target.value)}
+            placeholder={t("modules.einpill.noCycle")}
+          />
+        </Label>
+        <Label>
           {t("modules.einpill.effectiveDate")}
           <Input
             type="date"
@@ -122,7 +145,7 @@ export function CreateMedicationForm({ onDone }: { onDone: () => void }) {
         <Button type="submit" disabled={create.isPending}>
           {t("modules.einpill.create")}
         </Button>
-        <Button type="button" variant="text" onClick={onDone}>
+        <Button type="button" variant="text" onClick={onCancel}>
           {t("modules.einpill.cancel")}
         </Button>
       </div>
@@ -142,6 +165,9 @@ export function MedicationEditor({
   const putRevision = useEinpillPutRevision();
   const deleteMedication = useEinpillDeleteMedication();
   const [name, setName] = useState(medication.name);
+  const [cycleDays, setCycleDays] = useState(
+    medication.cycleDays === null ? "" : String(medication.cycleDays),
+  );
   const [effectiveDate, setEffectiveDate] = useState(todayInputValue());
   const [pills, setPills] = useState(String(medication.pillsPerPackage));
   const [usage, setUsage] = useState(String(medication.dailyUsage));
@@ -152,21 +178,29 @@ export function MedicationEditor({
 
   useEffect(() => {
     setName(medication.name);
+    setCycleDays(medication.cycleDays === null ? "" : String(medication.cycleDays));
     setPills(String(medication.pillsPerPackage));
     setUsage(String(medication.dailyUsage));
     setIntervalDays(String(medication.intervalDays));
     setConfirmDelete(false);
     setInvalidName(false);
-  }, [medication.name, medication.pillsPerPackage, medication.dailyUsage, medication.intervalDays]);
+  }, [
+    medication.name,
+    medication.cycleDays,
+    medication.pillsPerPackage,
+    medication.dailyUsage,
+    medication.intervalDays,
+  ]);
 
   const saveName = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
+    const cycle = cycleDays.trim() === "" ? null : Number(cycleDays);
+    if (!name.trim() || (cycle !== null && !validCycleDays(cycle))) {
       setInvalidName(true);
       return;
     }
     setInvalidName(false);
-    patch.mutate({ id: medication.id, name: name.trim() });
+    patch.mutate({ id: medication.id, name: name.trim(), cycleDays: cycle });
   };
 
   const saveRevision = (e: React.FormEvent) => {
@@ -201,6 +235,18 @@ export function MedicationEditor({
         <Label>
           {t("modules.einpill.name")}
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} required />
+        </Label>
+        <Label>
+          {t("modules.einpill.cycleDays")}
+          <Input
+            type="number"
+            min={1}
+            max={10000}
+            step={1}
+            value={cycleDays}
+            onChange={(e) => setCycleDays(e.target.value)}
+            placeholder={t("modules.einpill.noCycle")}
+          />
         </Label>
         <Button type="submit" variant="outlined" disabled={patch.isPending}>
           {t("modules.einpill.save")}

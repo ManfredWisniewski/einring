@@ -1,3 +1,4 @@
+import { Pencil, X } from "lucide-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ const statusOf = (e: unknown) => (e instanceof ApiError ? e.status : "?");
 function stateText(medication: EinpillMedication, t: (key: string) => string): string | null {
   if (medication.projection.state === "untracked") return t("modules.einpill.noPackage");
   if (medication.projection.state === "exhausted") return t("modules.einpill.exhausted");
+  if (medication.projection.state === "paused") return t("modules.einpill.paused");
   return null;
 }
 
@@ -36,7 +38,15 @@ export function EinpillPage() {
         </Button>
       </div>
 
-      {creating && <CreateMedicationForm onDone={() => setCreating(false)} />}
+      {creating && (
+        <CreateMedicationForm
+          onCancel={() => setCreating(false)}
+          onCreated={(medication) => {
+            setCreating(false);
+            setOpenId(medication.id);
+          }}
+        />
+      )}
       {medications.isPending && <p className="muted">{t("common.loading")}</p>}
       {medications.isError && (
         <div className="alert alert--danger row">
@@ -58,6 +68,7 @@ export function EinpillPage() {
                 <th scope="col">{t("modules.einpill.name")}</th>
                 <th scope="col">{t("modules.einpill.dailyUsage")}</th>
                 <th scope="col">{t("modules.einpill.intervalDays")}</th>
+                <th scope="col">{t("modules.einpill.cycleDays")}</th>
                 <th scope="col">{t("modules.einpill.pillsPerPackage")}</th>
                 <th scope="col">{t("modules.einpill.currentSince")}</th>
                 <th scope="col">{t("modules.einpill.currentRemaining")}</th>
@@ -93,6 +104,7 @@ export function EinpillPage() {
                       </td>
                       <td>{formatPills(medication.dailyUsage, i18n.language)}</td>
                       <td>{medication.intervalDays}</td>
+                      <td>{medication.cycleDays ?? "—"}</td>
                       <td>{medication.pillsPerPackage}</td>
                       <td>{formatDate(medication.projection.currentStartedDate, i18n.language)}</td>
                       <td>
@@ -106,7 +118,8 @@ export function EinpillPage() {
                         {state ? ` · ${state}` : ""}
                       </td>
                       <td>
-                        {medication.projection.state === "untracked"
+                        {medication.projection.state === "untracked" ||
+                        medication.projection.remainingDays === null
                           ? "—"
                           : t("modules.einpill.days", {
                               count: medication.projection.remainingDays,
@@ -115,16 +128,21 @@ export function EinpillPage() {
                       <td>
                         <Button
                           variant="outlined"
-                          size="sm"
+                          size="icon"
+                          aria-label={open ? t("modules.einpill.close") : t("modules.einpill.edit")}
                           onClick={() => setOpenId(open ? null : medication.id)}
                         >
-                          {open ? t("modules.einpill.close") : t("modules.einpill.edit")}
+                          {open ? (
+                            <X className="size-4" aria-hidden />
+                          ) : (
+                            <Pencil className="size-4" aria-hidden />
+                          )}
                         </Button>
                       </td>
                     </tr>
                     {open && (
                       <tr key={`${medication.id}-details`}>
-                        <td colSpan={10}>
+                        <td colSpan={11}>
                           <div className="stack">
                             <MedicationEditor
                               key={medication.id}

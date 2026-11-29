@@ -4,7 +4,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError } from "~/api/client";
-import { useEinpillAddPackage, useEinpillDeletePackage, useEinpillPatchPackage } from "~/api/hooks";
+import {
+  useEinpillAddPackage,
+  useEinpillDeletePackage,
+  useEinpillPatchPackage,
+  useEinpillPausePackage,
+  useEinpillResumePackage,
+} from "~/api/hooks";
 import type { EinpillMedication, EinpillPackage } from "~/api/types";
 import { todayInputValue } from "./format";
 
@@ -20,17 +26,20 @@ function remainingInput(value: string) {
   };
 }
 
-function PackageRow({ pkg }: { pkg: EinpillPackage }) {
+function PackageRow({ pkg, current }: { pkg: EinpillPackage; current: boolean }) {
   const { t } = useTranslation();
   const patch = useEinpillPatchPackage();
   const del = useEinpillDeletePackage();
+  const pause = useEinpillPausePackage();
+  const resume = useEinpillResumePackage();
   const [date, setDate] = useState(pkg.addedDate);
   const initialRemaining = pkg.remainingPills?.toString() ?? "";
   const [remaining, setRemaining] = useState(initialRemaining);
   const [remainingAutoDated, setRemainingAutoDated] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const today = todayInputValue();
-  const error = patch.error ?? del.error;
+  const paused = pkg.pauses.some((p) => p.endDate === null);
+  const error = patch.error ?? del.error ?? pause.error ?? resume.error;
   const remainingState = remainingInput(remaining);
   const unchanged = date === pkg.addedDate && remainingState.value === (pkg.remainingPills ?? null);
   const invalid = !date || date > today || !remainingState.valid || unchanged;
@@ -67,6 +76,7 @@ function PackageRow({ pkg }: { pkg: EinpillPackage }) {
         {!remainingState.valid && (
           <div className="alert alert--danger">{t("modules.einpill.packageValidation")}</div>
         )}
+        {paused && <div className="muted">{t("modules.einpill.paused")}</div>}
       </td>
       <td>
         <span className="row">
@@ -85,6 +95,29 @@ function PackageRow({ pkg }: { pkg: EinpillPackage }) {
           >
             {t("modules.einpill.save")}
           </Button>
+          {paused ? (
+            <Button
+              type="button"
+              variant="outlined"
+              size="sm"
+              disabled={resume.isPending}
+              onClick={() => resume.mutate(pkg.id)}
+            >
+              {t("modules.einpill.resume")}
+            </Button>
+          ) : (
+            current && (
+              <Button
+                type="button"
+                variant="outlined"
+                size="sm"
+                disabled={pause.isPending}
+                onClick={() => pause.mutate(pkg.id)}
+              >
+                {t("modules.einpill.pause")}
+              </Button>
+            )
+          )}
           {confirm ? (
             <>
               <Button
@@ -196,6 +229,7 @@ export function PackageList({ medication }: { medication: EinpillMedication }) {
                 <PackageRow
                   key={`${pkg.id}-${pkg.addedDate}-${pkg.remainingPills ?? "full"}`}
                   pkg={pkg}
+                  current={medication.projection.currentPackageId === pkg.id}
                 />
               ))}
             </tbody>

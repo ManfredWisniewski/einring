@@ -393,20 +393,29 @@ export interface EinpillRevision {
   intervalDays: number;
 }
 
+export interface EinpillPause {
+  id: string;
+  startDate: string;
+  /** Null while the pause is still open. */
+  endDate: string | null;
+}
+
 export interface EinpillPackage {
   id: string;
   addedDate: string;
   remainingPills: number | null;
+  pauses: EinpillPause[];
 }
 
 export interface EinpillProjection {
-  state: "untracked" | "active" | "exhausted";
+  state: "untracked" | "active" | "paused" | "exhausted";
   currentPackageId: string | null;
   currentStartedDate: string | null;
   currentRemainingPills: number;
   sparePackages: number;
   totalRemainingPills: number;
-  remainingDays: number;
+  /** Null while the current package is paused. */
+  remainingDays: number | null;
   runoutDate: string | null;
 }
 
@@ -417,6 +426,8 @@ export interface EinpillMedication {
   pillsPerPackage: number;
   dailyUsage: number;
   intervalDays: number;
+  /** Unpaused-day budget before the current package auto-pauses; null = no cycle. */
+  cycleDays: number | null;
   archived: boolean;
   revisions: EinpillRevision[];
   packages: EinpillPackage[];
@@ -440,6 +451,8 @@ export interface EinpillDosageInput {
 export interface EinpillMedicationInput extends EinpillDosageInput {
   name: string;
   effectiveDate?: string;
+  /** Optional whole-day cycle; null/omitted means no cycle. */
+  cycleDays?: number | null;
 }
 
 export interface EinpillRevisionInput extends EinpillDosageInput {

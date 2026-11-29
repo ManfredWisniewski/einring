@@ -381,11 +381,119 @@ describe("einpill module (spec einpill)", () => {
     expect(items[0].i18n.bodyKey).toBe("modules.einpill.notificationOutBody");
   });
 
+  it("pauses and resumes only the current package and reports paused without runout (SC-008)", async () => {
+    const { app, auth } = await testApp({
+      config: loadConfig({ ...testEnv(), MODULE_EINHUB_REFRESH_SECONDS: "0" }),
+    });
+    const med = await createMedication(app, auth, {
+      pillsPerPackage: 10,
+      dailyUsage: 1,
+      effectiveDate: day(0),
+    });
+    const url = `/api/einpill/medications/${med.id}/packages`;
+    await post(app, url, auth, { addedDate: day(0) });
+    const withSpare = await post(app, url, auth, { addedDate: day(0) });
+    const packages = withSpare.json().medication.packages;
+    const currentId = withSpare.json().medication.projection.currentPackageId;
+    const spareId = packages.find((p: { id: string }) => p.id !== currentId).id;
+
+    expect((await post(app, `/api/einpill/packages/${spareId}/pause`, auth, {})).statusCode).toBe(
+      400,
+    );
+    expect((await post(app, "/api/einpill/packages/unknown/pause", auth, {})).statusCode).toBe(404);
+    expect(
+      (await post(app, `/api/einpill/packages/${currentId}/resume`, auth, {})).statusCode,
+    ).toBe(400);
+
+    const paused = await post(app, `/api/einpill/packages/${currentId}/pause`, auth, {});
+    expect(paused.statusCode).toBe(201);
+    const pausedMed = paused.json().medication;
+    expect(pausedMed.projection).toMatchObject({
+      state: "paused",
+      currentPackageId: currentId,
+      remainingDays: null,
+      runoutDate: null,
+    });
+    const pause = pausedMed.packages.find((p: { id: string }) => p.id === currentId).pauses[0];
+    expect(pause).toMatchObject({ startDate: day(0), endDate: null });
+
+    expect((await post(app, `/api/einpill/packages/${currentId}/pause`, auth, {})).statusCode).toBe(
+      400,
+    );
+    expect(
+      (await get(app, "/api/einhub/notifications", auth))
+        .json()
+        .notifications.filter((n: { module: string }) => n.module === "einpill"),
+    ).toHaveLength(0);
+
+    const resumed = await post(app, `/api/einpill/packages/${currentId}/resume`, auth, {});
+    expect(resumed.statusCode).toBe(200);
+    const resumedMed = resumed.json().medication;
+    expect(resumedMed.projection.state).toBe("active");
+    expect(resumedMed.projection.runoutDate).toBe(day(20));
+    expect(
+      resumedMed.packages.find((p: { id: string }) => p.id === currentId).pauses[0].endDate,
+    ).toBe(day(0));
+  });
+
+  it("auto-pauses the current package when its cycle days elapse and restarts on resume (SC-009)", async () => {
+    const { app, auth } = await testApp();
+    for (const cycleDays of [0, -1, 1.5, 10_001, "14"]) {
+      expect(
+        (
+          await post(app, "/api/einpill/medications", auth, {
+            name: "Bad",
+            pillsPerPackage: 10,
+            dailyUsage: 1,
+            cycleDays,
+          })
+        ).statusCode,
+      ).toBe(400);
+    }
+
+    const med = await createMedication(app, auth, {
+      pillsPerPackage: 10,
+      dailyUsage: 1,
+      effectiveDate: day(-10),
+      cycleDays: 2,
+    });
+    expect(med.cycleDays).toBe(2);
+
+    // Package started three days ago: two unpaused days elapsed two days after the
+    // start, so the auto-pause materializes with that past start date.
+    const added = await post(app, `/api/einpill/medications/${med.id}/packages`, auth, {
+      addedDate: day(-3),
+    });
+    expect(added.statusCode).toBe(201);
+    const pausedMed = added.json().medication;
+    const pkgId = pausedMed.projection.currentPackageId;
+    expect(pausedMed.projection).toMatchObject({
+      state: "paused",
+      remainingDays: null,
+      runoutDate: null,
+    });
+    expect(pausedMed.packages[0].pauses).toHaveLength(1);
+    expect(pausedMed.packages[0].pauses[0]).toMatchObject({ startDate: day(-1), endDate: null });
+
+    // Resuming closes the pause today and restarts the two-day cycle from today.
+    const resumed = await post(app, `/api/einpill/packages/${pkgId}/resume`, auth, {});
+    expect(resumed.statusCode).toBe(200);
+    expect(resumed.json().medication.projection.state).toBe("active");
+    expect(resumed.json().medication.projection.runoutDate).toBe(day(8));
+
+    // Clearing the cycle keeps it from auto-pausing again.
+    const cleared = await patch(app, `/api/einpill/medications/${med.id}`, auth, {
+      cycleDays: null,
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().medication.cycleDays).toBeNull();
+  });
+
   it("registers as a standard backend module with a semver version (SC-005)", async () => {
     const { app, auth } = await testApp();
     const modules = (await get(app, "/api/modules", auth)).json().modules;
     expect(modules.find((m: { id: string }) => m.id === "einpill")).toMatchObject({
-      version: "0.3.0",
+      version: "0.6.0",
       requires: [],
     });
   });

@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AppContext } from "../app.js";
 import type { EinpillMedicationRow, Store } from "../db.js";
-import { projectInventory, revisionForDate } from "./einpill/projection.js";
+import {
+  cycleAutoPauseDay,
+  dayDate,
+  dayNumber,
+  projectInventory,
+  revisionForDate,
+} from "./einpill/projection.js";
 import type { BffModule } from "./types.js";
 
 const dateSchema = z
@@ -24,9 +30,12 @@ const dosageFields = {
   intervalDays: z.number().int().min(1).max(10_000).default(1),
 };
 
+const cycleDaysSchema = z.number().int().min(1).max(10_000).nullable().optional();
+
 const createSchema = z.object({
   name: z.string().trim().min(1).max(120),
   ...dosageFields,
+  cycleDays: cycleDaysSchema,
   effectiveDate: dateSchema.optional(),
 });
 
@@ -34,8 +43,9 @@ const patchSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     archived: z.boolean().optional(),
+    cycleDays: cycleDaysSchema,
   })
-  .refine((v) => v.name !== undefined || v.archived !== undefined);
+  .refine((v) => v.name !== undefined || v.archived !== undefined || v.cycleDays !== undefined);
 
 const revisionSchema = z.object({
   effectiveDate: dateSchema,
@@ -77,11 +87,48 @@ function remainingWithinPackageFormat(
 function apiMedication(store: Store, med: EinpillMedicationRow, today: string) {
   const revisions = store.listEinpillRevisions(med.sub, med.id);
   const packages = store.listEinpillPackages(med.sub, med.id);
-  const projection = projectInventory(revisions, packages, today);
+  const pausesByPackage = new Map<
+    string,
+    { id: string; startDate: string; endDate: string | null }[]
+  >();
+  for (const pause of store.listEinpillPackagePauses(med.sub, med.id)) {
+    const list = pausesByPackage.get(pause.packageId) ?? [];
+    list.push({ id: pause.id, startDate: pause.startDate, endDate: pause.endDate });
+    pausesByPackage.set(pause.packageId, list);
+  }
+  const projectionInput = () => packages.map((p) => ({ ...p, pauses: pausesByPackage.get(p.id) }));
+  let projection = projectInventory(revisions, projectionInput(), today);
+  if (
+    med.cycleDays !== null &&
+    projection.state === "active" &&
+    projection.currentPackageId !== null &&
+    projection.currentStartedDate !== null
+  ) {
+    const pkgPauses = pausesByPackage.get(projection.currentPackageId) ?? [];
+    const anchor = Math.max(
+      dayNumber(projection.currentStartedDate),
+      ...pkgPauses.filter((p) => p.endDate !== null).map((p) => dayNumber(p.endDate as string)),
+    );
+    const autoDay = cycleAutoPauseDay(anchor, med.cycleDays, pkgPauses);
+    if (autoDay <= dayNumber(today)) {
+      const pause = store.createEinpillPackagePause({
+        id: randomUUID(),
+        sub: med.sub,
+        medicationId: med.id,
+        packageId: projection.currentPackageId,
+        startDate: dayDate(autoDay),
+        endDate: null,
+      });
+      pkgPauses.push({ id: pause.id, startDate: pause.startDate, endDate: pause.endDate });
+      pausesByPackage.set(projection.currentPackageId, pkgPauses);
+      projection = projectInventory(revisions, projectionInput(), today);
+    }
+  }
   const current = revisionForDate(revisions, today);
   return {
     id: med.id,
     name: med.name,
+    cycleDays: med.cycleDays,
     pillsPerPackage: current.pillsPerPackage,
     dailyUsage: current.usageMilli / 1000,
     intervalDays: current.intervalDays,
@@ -96,6 +143,7 @@ function apiMedication(store: Store, med: EinpillMedicationRow, today: string) {
       id: p.id,
       addedDate: p.addedDate,
       remainingPills: p.remainingPills,
+      pauses: pausesByPackage.get(p.id) ?? [],
     })),
     projection,
   };
@@ -124,14 +172,19 @@ function loadOwnMedication(ctx: AppContext, sub: string, id: string) {
 
 export const einpillModule: BffModule = {
   id: "einpill",
-  version: "0.3.0",
+  version: "0.6.0",
 
   notifications(ctx) {
     return {
       async poll(sub) {
         const today = todayUtc();
         return listMedications(ctx.store, sub, false, today)
-          .filter((m) => m.projection.state !== "untracked" && m.projection.remainingDays <= 14)
+          .filter(
+            (m) =>
+              (m.projection.state === "active" || m.projection.state === "exhausted") &&
+              m.projection.remainingDays !== null &&
+              m.projection.remainingDays <= 14,
+          )
           .map((m) => {
             const exhausted = m.projection.state === "exhausted";
             const runoutDate = m.projection.runoutDate ?? today;
@@ -173,7 +226,13 @@ export const einpillModule: BffModule = {
       const id = randomUUID();
       const today = todayUtc();
       const med = store.createEinpillMedication(
-        { id, sub: req.user.sub, name: parsed.data.name, archived: 0 },
+        {
+          id,
+          sub: req.user.sub,
+          name: parsed.data.name,
+          archived: 0,
+          cycleDays: parsed.data.cycleDays ?? null,
+        },
         {
           id: randomUUID(),
           sub: req.user.sub,
@@ -194,6 +253,7 @@ export const einpillModule: BffModule = {
       const updated = store.updateEinpillMedication(req.user.sub, id, {
         ...(parsed.data.name !== undefined && { name: parsed.data.name }),
         ...(parsed.data.archived !== undefined && { archived: parsed.data.archived ? 1 : 0 }),
+        ...(parsed.data.cycleDays !== undefined && { cycleDays: parsed.data.cycleDays }),
       });
       if (!updated) return reply.code(404).send({ error: "unknown medication" });
       return { medication: apiMedication(store, updated, todayUtc()) };
@@ -279,6 +339,41 @@ export const einpillModule: BffModule = {
       const updated = store.updateEinpillPackage(req.user.sub, id, parsed.data);
       const med = updated ? loadOwnMedication(ctx, req.user.sub, updated.medicationId) : undefined;
       if (!updated || !med) return reply.code(404).send({ error: "unknown package" });
+      return { medication: apiMedication(store, med, today) };
+    });
+
+    api.post("/packages/:id/pause", async (req, reply) => {
+      const today = todayUtc();
+      const id = (req.params as { id: string }).id;
+      const pkg = store.getEinpillPackage(req.user.sub, id);
+      if (!pkg) return reply.code(404).send({ error: "unknown package" });
+      const med = loadOwnMedication(ctx, req.user.sub, pkg.medicationId);
+      if (!med) return reply.code(404).send({ error: "unknown package" });
+      const projection = apiMedication(store, med, today).projection;
+      if (projection.currentPackageId !== id || projection.state !== "active") {
+        return validationError(reply);
+      }
+      store.createEinpillPackagePause({
+        id: randomUUID(),
+        sub: req.user.sub,
+        medicationId: pkg.medicationId,
+        packageId: id,
+        startDate: today,
+        endDate: null,
+      });
+      return reply.code(201).send({ medication: apiMedication(store, med, today) });
+    });
+
+    api.post("/packages/:id/resume", async (req, reply) => {
+      const today = todayUtc();
+      const id = (req.params as { id: string }).id;
+      const pkg = store.getEinpillPackage(req.user.sub, id);
+      if (!pkg) return reply.code(404).send({ error: "unknown package" });
+      const med = loadOwnMedication(ctx, req.user.sub, pkg.medicationId);
+      if (!med) return reply.code(404).send({ error: "unknown package" });
+      const open = store.getOpenEinpillPackagePause(req.user.sub, id);
+      if (!open) return validationError(reply);
+      store.closeEinpillPackagePause(req.user.sub, open.id, today);
       return { medication: apiMedication(store, med, today) };
     });
 

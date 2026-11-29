@@ -8,21 +8,29 @@ const mocks = vi.hoisted(() => ({
   add: vi.fn(),
   patch: vi.fn(),
   del: vi.fn(),
+  pause: vi.fn(),
+  resume: vi.fn(),
 }));
 
 vi.mock("~/api/hooks", () => ({
   useEinpillAddPackage: () => ({ mutate: mocks.add, isPending: false, error: null }),
   useEinpillPatchPackage: () => ({ mutate: mocks.patch, isPending: false, error: null }),
   useEinpillDeletePackage: () => ({ mutate: mocks.del, isPending: false, error: null }),
+  useEinpillPausePackage: () => ({ mutate: mocks.pause, isPending: false, error: null }),
+  useEinpillResumePackage: () => ({ mutate: mocks.resume, isPending: false, error: null }),
 }));
 
-function medication(packages: EinpillMedication["packages"]): EinpillMedication {
+function medication(
+  packages: EinpillMedication["packages"],
+  projection: Partial<EinpillMedication["projection"]> = {},
+): EinpillMedication {
   return {
     id: "med",
     name: "Medication",
     pillsPerPackage: 10,
     dailyUsage: 1,
     intervalDays: 1,
+    cycleDays: null,
     archived: false,
     revisions: [],
     packages,
@@ -35,6 +43,7 @@ function medication(packages: EinpillMedication["packages"]): EinpillMedication 
       totalRemainingPills: 0,
       remainingDays: 0,
       runoutDate: null,
+      ...projection,
     },
   };
 }
@@ -45,6 +54,8 @@ describe("PackageList", () => {
     mocks.add.mockReset();
     mocks.patch.mockReset();
     mocks.del.mockReset();
+    mocks.pause.mockReset();
+    mocks.resume.mockReset();
   });
 
   it("submits an optional remaining amount with a new package", () => {
@@ -61,7 +72,9 @@ describe("PackageList", () => {
   it("auto-dates an edited remaining amount to today and still allows changing the date", () => {
     render(
       <PackageList
-        medication={medication([{ id: "pkg", addedDate: "2020-01-01", remainingPills: 4 }])}
+        medication={medication([
+          { id: "pkg", addedDate: "2020-01-01", remainingPills: 4, pauses: [] },
+        ])}
       />,
     );
     const remainingInputs = screen.getAllByLabelText("Remaining pills");
@@ -81,5 +94,42 @@ describe("PackageList", () => {
       addedDate: "2020-01-02",
       remainingPills: 5,
     });
+  });
+
+  it("offers pause only on the current package and resume while paused", () => {
+    const { rerender } = render(
+      <PackageList
+        medication={medication(
+          [
+            { id: "current", addedDate: "2020-01-01", remainingPills: null, pauses: [] },
+            { id: "spare", addedDate: "2020-01-02", remainingPills: null, pauses: [] },
+          ],
+          { currentPackageId: "current" },
+        )}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(mocks.pause).toHaveBeenCalledWith("current");
+    expect(screen.getAllByRole("button", { name: "Pause" })).toHaveLength(1);
+
+    rerender(
+      <PackageList
+        medication={medication(
+          [
+            {
+              id: "current",
+              addedDate: "2020-01-01",
+              remainingPills: null,
+              pauses: [{ id: "p1", startDate: todayInputValue(), endDate: null }],
+            },
+          ],
+          { state: "paused", currentPackageId: "current" },
+        )}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(mocks.resume).toHaveBeenCalledWith("current");
+    expect(screen.getByText("paused")).toBeTruthy();
   });
 });
