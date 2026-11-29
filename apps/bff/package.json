@@ -1,6 +1,6 @@
 {
   "name": "@einring/bff",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "Backend-for-frontend: validates Authentik tokens, holds Nextcloud app passwords, proxies service APIs, serves the web build.",
   "type": "module",
