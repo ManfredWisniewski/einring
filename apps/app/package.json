@@ -1,6 +1,6 @@
 {
   "name": "@einring/app",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "einring web/mobile UI (React + Vite + Capacitor).",
   "type": "module",
